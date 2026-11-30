@@ -68,6 +68,16 @@ class Settings(BaseSettings):
     # static bearer tokens, one per consumer; blank leaves the endpoint unmounted.
     public_api_tokens: str = ""
 
+    # Linked users: a bot (a Discord bot) lets each of its users link their own RuneLite client
+    # and read back only their own bank and gear (see links.py and bot_api.py). Comma-separated
+    # tokens for the bot's HTTP routes under <PUBLIC_BASE_URL>/bot, one per bot. They reach
+    # private data, so they are separate from PUBLIC_API_TOKENS. Blank leaves linking off; it
+    # also needs GIM_GROUP, the Group Name every linked user's plugin is set to.
+    bot_api_tokens: str = ""
+    # The owner's Discord user ID. The bot serves this user from the owner's own snapshots (the
+    # ones pushed with INGEST_TOKEN), so the owner needs no second plugin token.
+    owner_discord_id: str = ""
+
     @property
     def public_enabled(self) -> bool:
         return bool(self.public_tokens)
@@ -75,6 +85,14 @@ class Settings(BaseSettings):
     @property
     def public_tokens(self) -> list[str]:
         return [token.strip() for token in self.public_api_tokens.split(",") if token.strip()]
+
+    @property
+    def bot_tokens(self) -> list[str]:
+        return [token.strip() for token in self.bot_api_tokens.split(",") if token.strip()]
+
+    @property
+    def links_enabled(self) -> bool:
+        return bool(self.gim_group.strip() and self.bot_tokens)
 
     @property
     def ingest_enabled(self) -> bool:

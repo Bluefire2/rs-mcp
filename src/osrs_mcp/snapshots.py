@@ -14,6 +14,8 @@ from pydantic import BaseModel
 from osrs_mcp.game import normalize_rsn
 
 COLLECTION = "snapshots"
+# Snapshots pushed by linked users (see links.py), keyed by Discord user and then player.
+LINKED_COLLECTION = "linked_snapshots"
 
 
 def pairs(flat: list[int]) -> list[tuple[int, int]]:
@@ -29,20 +31,32 @@ class Snapshot(BaseModel):
 
 
 class SnapshotStore:
-    def __init__(self, store: AsyncKeyValue) -> None:
+    def __init__(
+        self, store: AsyncKeyValue, collection: str = COLLECTION, prefix: str = ""
+    ) -> None:
         self._store = store
+        self._collection = collection
+        self._prefix = prefix
 
-    @staticmethod
-    def _key(rsn: str, kind: str) -> str:
-        return f"{normalize_rsn(rsn)}/{kind}"
+    def for_user(self, discord_id: str) -> SnapshotStore:
+        """The snapshots of one linked Discord user: a separate collection, and keys that start
+        with their ID, so a name pushed by one user never meets the same name pushed by another
+        or the owner's."""
+        return SnapshotStore(self._store, LINKED_COLLECTION, f"{discord_id}/")
+
+    def _key(self, rsn: str, kind: str) -> str:
+        return f"{self._prefix}{normalize_rsn(rsn)}/{kind}"
 
     async def get(self, rsn: str, kind: str) -> Snapshot | None:
-        raw = await self._store.get(self._key(rsn, kind), collection=COLLECTION)
+        raw = await self._store.get(self._key(rsn, kind), collection=self._collection)
         return Snapshot.model_validate(raw) if raw is not None else None
 
     async def put(self, rsn: str, kind: str, data: Any, at: datetime | None = None) -> Snapshot:
         snapshot = Snapshot(rsn=rsn, kind=kind, updated_at=at or datetime.now(UTC), data=data)
         await self._store.put(
-            self._key(rsn, kind), snapshot.model_dump(mode="json"), collection=COLLECTION
+            self._key(rsn, kind), snapshot.model_dump(mode="json"), collection=self._collection
         )
         return snapshot
+
+    async def delete(self, rsn: str, kind: str) -> None:
+        await self._store.delete(self._key(rsn, kind), collection=self._collection)

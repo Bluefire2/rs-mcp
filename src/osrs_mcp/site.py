@@ -68,12 +68,20 @@ else. It does not access your Gmail, Drive, contacts or any other Google data.</
 RuneScape hiscores, the OSRS Wiki and WikiSync, and Wise Old Man). Bank, inventory and equipment
 snapshots are sent by the owner's own RuneLite client and stored so Claude can answer questions
 about them. No game account credentials are ever collected or stored.</p>
+<h2>Linked users of a bot</h2>
+<p>If a bot connected to this server offers it, you can link your own RuneLite client so the bot
+can answer questions about your own bank and gear. Your client then sends this server your bank,
+inventory, worn equipment, rune pouch and quiver, which are stored under your Discord user ID.
+Anything else the plugin sends (skills, position, hitpoints) is discarded. The token your client
+uploads with is stored only as a hash and cannot be used to read anything.</p>
 <h2>Sharing</h2>
 <p>Nothing is sold or shared. Data leaves the server only in answers to the signed-in owner's
-own requests through Claude.</p>
+own requests through Claude, and, for a linked user, in answers to that user's own questions to
+the bot. The server's operator can read what is stored.</p>
 <h2>Storage and deletion</h2>
 <p>Data is stored in Google Cloud (Firestore) in the owner's project. Revoking access at
 <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> ends
-the sign-in; contact {contact} to have stored data deleted.</p>
+the sign-in; contact {contact} to have stored data deleted. A linked user can delete their
+token and everything stored for them at any time with the bot's unlink command.</p>
 """,
         )

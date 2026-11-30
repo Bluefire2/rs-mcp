@@ -13,9 +13,10 @@ from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp
 
-from osrs_mcp import ingest, site
+from osrs_mcp import bot_api, ingest, site
 from osrs_mcp.auth import make_auth
 from osrs_mcp.config import Settings, get_settings
+from osrs_mcp.links import LinkStore
 from osrs_mcp.public_auth import StaticBearerVerifier
 from osrs_mcp.snapshots import SnapshotStore
 from osrs_mcp.sources import Sources
@@ -47,9 +48,10 @@ def create_app(
 ) -> FastMCP:
     settings = settings or get_settings()
     sources = sources or Sources.create(settings)
-    # One store for OAuth state and snapshots; they live in separate collections.
+    # One store for OAuth state, snapshots and links; they live in separate collections.
     store = store if store is not None else make_store(settings)
     snapshots = SnapshotStore(store)
+    links = LinkStore(store)
     # mask_error_details: unexpected exceptions reach the client as a generic error (and are
     # logged here); SourceError/ToolError messages are written for the client and pass through.
     mcp = FastMCP(
@@ -60,7 +62,8 @@ def create_app(
         mask_error_details=True,
     )
     register_all(mcp, sources, snapshots)
-    ingest.register(mcp, settings, snapshots)
+    ingest.register(mcp, settings, snapshots, links)
+    bot_api.register(mcp, settings, sources, snapshots, links)
     site.register(mcp, settings)
 
     # /health for Cloud Run, whose front end reserves /healthz and never forwards it.

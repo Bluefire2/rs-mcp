@@ -14,12 +14,20 @@ inventory and gear here. It speaks this protocol (from DataManager.java / HttpRe
 These routes are registered with ``custom_route``, which FastMCP does not wrap in its OAuth
 ``RequireAuthMiddleware`` (only the MCP endpoint is). The ingest token protects them instead.
 
-There is no group here, just an allowlist of RuneScape names that may push data. Ingest is off
-(every request refused) unless both GIM_GROUP and INGEST_TOKEN are configured.
+There is no group here. Two kinds of client may push, told apart by their token:
+
+- The owner, with INGEST_TOKEN, for the names in INGEST_ALLOWED_RSNS. Everything the plugin
+  sends that a tool reads is stored, by RuneScape name.
+- A linked user (see osrs_mcp.links), with the token a bot gave them. Only the containers the
+  bot can read back are stored, under their Discord user, for at most links.MAX_RSNS names.
+
+Both set the plugin's Group Name to GIM_GROUP. Ingest is off (every request refused) unless
+GIM_GROUP is set along with INGEST_TOKEN (the owner) or BOT_API_TOKENS (linked users).
 """
 
 import hmac
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +39,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from osrs_mcp.config import Settings
 from osrs_mcp.game import normalize_rsn
+from osrs_mcp.links import Link, LinkStore
 from osrs_mcp.snapshots import SnapshotStore, pairs
 
 logger = logging.getLogger(__name__)
@@ -68,6 +77,19 @@ REPLACE_KINDS = (
     "quests",
     "diary_vars",
 )
+# What is kept for a linked user: the containers the bot's bank and gear routes read, and
+# nothing else the plugin sends (skills, quests, diaries, collection log).
+LINKED_KINDS = ("bank", "inventory", "equipment", "rune_pouch", "quiver")
+
+
+@dataclass
+class Pusher:
+    """Who a request's token belongs to, and so where and what it may store."""
+
+    snapshots: SnapshotStore
+    kinds: tuple[str, ...]
+    collection_log: bool
+    link: Link | None  # None for the owner
 
 
 class GimUpdate(BaseModel):
@@ -123,11 +145,17 @@ def add_items(base: list[int], extra: list[int]) -> list[int]:
     return [v for item_id, qty in totals.items() if item_id > 0 and qty > 0 for v in (item_id, qty)]
 
 
-async def apply_update(snapshots: SnapshotStore, update: GimUpdate) -> list[str]:
-    """Merge one partial update into the stored snapshots; returns the kinds written."""
+async def apply_update(
+    snapshots: SnapshotStore,
+    update: GimUpdate,
+    kinds: tuple[str, ...] = REPLACE_KINDS,
+    collection_log: bool = True,
+) -> list[str]:
+    """Merge one partial update into the stored snapshots; returns the kinds written. ``kinds``
+    and ``collection_log`` limit what is kept (everything, by default)."""
     rsn = update.name
     written = []
-    for kind in REPLACE_KINDS:
+    for kind in kinds:
         value = getattr(update, kind)
         if value is not None:
             await snapshots.put(rsn, kind, value)
@@ -136,7 +164,7 @@ async def apply_update(snapshots: SnapshotStore, update: GimUpdate) -> list[str]
     # Items put in a bank deposit box while the bank is closed. The plugin resets this when the
     # bank is next opened and sends the real bank, so adding them to the stored bank keeps it
     # right in between (the official server does the same).
-    if update.deposited and update.bank is None:
+    if "bank" in kinds and update.deposited and update.bank is None:
         bank = await snapshots.get(rsn, "bank")
         if bank is not None:
             await snapshots.put(rsn, "bank", add_items(bank.data, update.deposited))
@@ -144,7 +172,7 @@ async def apply_update(snapshots: SnapshotStore, update: GimUpdate) -> list[str]
 
     # The plugin sends only the collection log items it saw since the last successful POST, as
     # [id, qty] pairs, so merge them into what we already have.
-    if update.collection_log_v2:
+    if collection_log and update.collection_log_v2:
         existing = await snapshots.get(rsn, "collection_log")
         items: dict[str, int] = dict(existing.data) if existing else {}
         items.update({str(item_id): qty for item_id, qty in pairs(update.collection_log_v2)})
@@ -153,23 +181,47 @@ async def apply_update(snapshots: SnapshotStore, update: GimUpdate) -> list[str]
     return written
 
 
-def register(mcp: FastMCP, settings: Settings, snapshots: SnapshotStore) -> None:
-    def check_access(request: Request) -> Response | None:
-        """Shared checks for both endpoints, before any body is read. None means allowed."""
-        if not settings.ingest_enabled:
+def register(mcp: FastMCP, settings: Settings, snapshots: SnapshotStore, links: LinkStore) -> None:
+    owner = Pusher(snapshots=snapshots, kinds=REPLACE_KINDS, collection_log=True, link=None)
+
+    async def identify(request: Request) -> Pusher | Response:
+        """Shared checks for both endpoints, before any body is read: whose token this is."""
+        if not (settings.ingest_enabled or settings.links_enabled):
             return PlainTextResponse("Ingest is not configured on this server", status_code=404)
         token = request.headers.get("authorization", "").strip()
         expected = settings.ingest_token.strip()
-        if not hmac.compare_digest(token.encode(), expected.encode()):
+        pusher: Pusher | None = None
+        # An unset INGEST_TOKEN must not match a request that sends no token.
+        if settings.ingest_enabled and hmac.compare_digest(token.encode(), expected.encode()):
+            pusher = owner
+        elif settings.links_enabled and (link := await links.resolve(token)) is not None:
+            pusher = Pusher(
+                snapshots=snapshots.for_user(link.discord_id),
+                kinds=LINKED_KINDS,
+                collection_log=False,
+                link=link,
+            )
+        if pusher is None:
             logger.warning("Rejected ingest request: wrong or missing token")
             return PlainTextResponse("Unauthorized", status_code=401)
         group = request.path_params["group"].strip()
         if group.casefold() != settings.gim_group.strip().casefold():
             logger.warning("Rejected ingest request for group %r: not GIM_GROUP", group)
             return PlainTextResponse("Unauthorized", status_code=401)
-        return None
+        return pusher
 
-    def member_allowed(name: str) -> bool:
+    async def member_allowed(pusher: Pusher, name: str) -> bool:
+        if pusher.link is not None:
+            if await links.add_rsn(pusher.link, name):
+                return True
+            # Not the name: it is whatever the client chose to send.
+            logger.warning(
+                "Rejected ingest request from linked user %s: not a usable name, or the link "
+                "already has its %d names",
+                pusher.link.discord_id,
+                len(pusher.link.rsns),
+            )
+            return False
         if normalize_rsn(name) in settings.ingest_rsns:
             return True
         logger.warning("Rejected ingest request for player %r: not in INGEST_ALLOWED_RSNS", name)
@@ -177,9 +229,10 @@ def register(mcp: FastMCP, settings: Settings, snapshots: SnapshotStore) -> None
 
     @mcp.custom_route("/api/group/{group}/am-i-in-group", methods=["GET"], include_in_schema=False)
     async def am_i_in_group(request: Request) -> Response:
-        if (denied := check_access(request)) is not None:
-            return denied
-        if not member_allowed(request.query_params.get("member_name", "")):
+        pusher = await identify(request)
+        if isinstance(pusher, Response):
+            return pusher
+        if not await member_allowed(pusher, request.query_params.get("member_name", "")):
             return PlainTextResponse("Player is not a member of this group", status_code=401)
         return JSONResponse({})
 
@@ -187,24 +240,27 @@ def register(mcp: FastMCP, settings: Settings, snapshots: SnapshotStore) -> None
         "/api/group/{group}/update-group-member", methods=["POST"], include_in_schema=False
     )
     async def update_group_member(request: Request) -> Response:
-        if (denied := check_access(request)) is not None:
-            return denied
+        pusher = await identify(request)
+        if isinstance(pusher, Response):
+            return pusher
         body = await read_limited(request, MAX_BODY_BYTES)
         if body is None:
             return PlainTextResponse("Request body too large", status_code=413)
-        if settings.ingest_capture_dir:
+        # The owner's own updates only: a linked user's are someone else's private data.
+        if settings.ingest_capture_dir and pusher.link is None:
             capture(Path(settings.ingest_capture_dir), body)
         try:
             update = GimUpdate.model_validate_json(body)
         except ValidationError as exc:
             logger.warning("Rejected malformed ingest update: %s", exc.errors(include_input=False))
             return PlainTextResponse("Malformed update", status_code=400)
-        if not member_allowed(update.name):
+        if not await member_allowed(pusher, update.name):
             return PlainTextResponse("Player is not a member of this group", status_code=401)
         _log_unknown_fields(update)
-        written = await apply_update(snapshots, update)
+        written = await apply_update(pusher.snapshots, update, pusher.kinds, pusher.collection_log)
         if written:
-            logger.info("Stored %s for %s", ", ".join(written), update.name)
+            who = f"linked user {pusher.link.discord_id}" if pusher.link else update.name
+            logger.info("Stored %s for %s", ", ".join(written), who)
         return JSONResponse({})
 
 
