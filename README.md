@@ -182,6 +182,64 @@ group name and the player name, and limit bodies to 2 MB. Snapshots are stored p
 kind in `STORE_DIR` (collection `snapshots`). Position, HP/prayer and the current target are
 sent every second and are accepted but not stored.
 
+### Linked users: a bot's users and their own banks
+
+A bot (the reference consumer is a Discord bot) can let each of its users link their own
+RuneLite client and then read back that user's own bank and gear. Nobody's game login is
+involved: the user's client is already logged in, and it uploads with a token that can do
+nothing else.
+
+Set `BOT_API_TOKENS` (the line from `python -m osrs_mcp.keys`; comma-separate several to give
+each bot its own) and restart. Linking also needs `GIM_GROUP`, which every linked user's plugin
+uses as its Group Name. It does not need `INGEST_TOKEN`.
+
+1. The bot calls `POST /bot/link` with the user's Discord ID and gets `base_url`, `group` and a
+   new `token`. Only the token's SHA-256 is stored here. Linking again replaces the token and
+   keeps the data.
+2. The user puts those three values into the Group Ironmen Tracker plugin (base URL override,
+   Group Name, Group Token), logs in and opens the bank once.
+3. The bot calls `POST /bot/bank` or `/bot/gear` with the Discord ID of the person it is
+   answering.
+
+| Route | Body | Returns |
+|---|---|---|
+| `POST /bot/link` | `discord_id` | `base_url`, `group`, `token`, `replaced` |
+| `POST /bot/unlink` | `discord_id` | `unlinked`; the token and everything pushed with it are deleted |
+| `POST /bot/status` | `discord_id` | `linked`, `owner`, `created_at`, `accounts` (name and bank age) |
+| `POST /bot/bank` | `discord_id`, optional `rsn`, `search`, `min_value`, `sort`, `limit` | the same shape as `get_bank` |
+| `POST /bot/gear` | `discord_id`, optional `rsn` | the same shape as `get_equipment_and_inventory` |
+
+All take a JSON body and `Authorization: Bot <token>`. The scheme is `Bot`, not `Bearer`,
+because these routes share an app with the private server, whose OAuth layer tries to verify
+any bearer token. Errors are JSON, `{"error": "<code>", "message": "..."}`: `not_linked`,
+`no_snapshot` and `unknown_rsn` (404), `owner` (409), `bad_request` (400), `unauthorized` (401).
+Without `BOT_API_TOKENS` and `GIM_GROUP` every route is a 404.
+
+What keeps one user's data from another's:
+
+- **The bot names the user, nobody else does.** Every route answers for exactly the Discord ID
+  in the body. The bot must pass the ID of the person it is talking to and never let a user, or
+  its language model, choose it. That is why these are plain routes and not MCP tools, whose
+  arguments a model writes.
+- **Snapshots are stored per Discord user**, in their own collection (`linked_snapshots`, key
+  `<discord id>/<player>/<kind>`). The player name comes from the client, so it is treated as a
+  label: two users who both report "Zezima" have two separate banks, and neither touches the
+  owner's snapshots.
+- **A link covers at most three player names** (a main and alts), which also bounds what one
+  token can make the server store.
+- **Only what the bot can read back is kept**: bank, inventory, equipment, rune pouch and
+  quiver. Skills, quests, diaries, the collection log, and the position, HP and target the plugin
+  sends every second are dropped. `INGEST_CAPTURE_DIR` never captures a linked user's updates.
+- **A plugin token only uploads.** It is refused by the bot routes and by both MCP endpoints.
+
+Worth telling users before they link: whoever runs this server can read what is stored, the
+plugin has one server setting (so it can't also feed groupiron.men), and unlinking deletes
+their data.
+
+`OWNER_DISCORD_ID` (optional) is your own Discord user ID. The bot is then served your bank from
+the snapshots your plugin already pushes with `INGEST_TOKEN`, for the names in
+`INGEST_ALLOWED_RSNS`, and you neither link nor change your plugin's token.
+
 ### Public server tokens
 
 Give each consumer its own token, so one can be revoked alone. To add one, generate a token
@@ -377,6 +435,8 @@ src/osrs_mcp/
   auth.py           private server: Google sign-in via FastMCP's OAuth proxy + email allowlist
   public_auth.py    public server: static bearer tokens
   ingest/gim.py     Group Ironmen Tracker-compatible endpoints the RuneLite plugin pushes to
+  links.py          links between a Discord user and their RuneLite client (hashed plugin tokens)
+  bot_api.py        the bot's routes: link a user, read that user's own bank and gear
   snapshots.py      per-player snapshots (bank, inventory, ...) in the key-value store
   store.py          key-value storage (file tree / memory / Firestore)
   config.py         settings from env / .env
@@ -397,18 +457,18 @@ tests/
 `deploy/deploy.sh` deploys both servers as one Cloud Run service and is safe to re-run. It:
 - enables the APIs and creates the Firestore `(default)` database, an Artifact Registry repo,
   and a dedicated service account (Firestore user, plus read access to its own secrets only);
-- creates five Secret Manager secrets if they're missing. `GOOGLE_CLIENT_SECRET` and
-  `INGEST_TOKEN` are copied from `.env`; the signing and encryption keys and the public
-  server's first bearer token are generated fresh. Existing secrets are never overwritten, and
-  values are never printed;
+- creates six Secret Manager secrets if they're missing. `GOOGLE_CLIENT_SECRET` and
+  `INGEST_TOKEN` are copied from `.env`; the signing and encryption keys, the public server's
+  first bearer token and the bot routes' first token are generated fresh. Existing secrets are
+  never overwritten, and values are never printed;
 - builds the image with Cloud Build, tagged with the git commit, and refuses to run with
   uncommitted build inputs;
 - deploys with `--update-env-vars` / `--update-secrets`, which merge, so settings changed by
   hand on the service survive;
 - prints the result for you to check (it doesn't fail on a mismatch): container count, image
-  and service account, env var names, the `/health` status, the status from `/mcp` and
-  `/public/mcp` without a token (expect 401 from both), and the OAuth protected-resource
-  document.
+  and service account, env var names, the `/health` status, the status from `/mcp`,
+  `/public/mcp` and `/bot/status` without a token (expect 401 from all three), and the OAuth
+  protected-resource document.
 
 ```bash
 bash deploy/deploy.sh --dry-run
@@ -449,6 +509,12 @@ gcloud's active project:
 ```bash
 gcloud secrets versions access latest --secret=osrs-mcp-public-api-tokens --project=<GCP_PROJECT>
 ```
+
+For [linked users](#linked-users-a-bots-users-and-their-own-banks), the bot's token is in the
+`osrs-mcp-bot-api-tokens` secret; give it to the bot with `<public URL>/bot`, copying it
+server-side rather than through a terminal or chat. Set `OWNER_DISCORD_ID` in `.env` before
+deploying if you want the bot to read your own bank from the snapshots your plugin already
+pushes.
 
 To add or revoke a consumer:
 
