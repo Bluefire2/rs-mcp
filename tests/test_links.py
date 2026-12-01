@@ -2,6 +2,7 @@
 that user's token, and the bot reads back only that user's bank and gear. What matters here is
 the separation: between users, from the owner's data, and from the other endpoints' tokens."""
 
+import asyncio
 import copy
 
 import httpx
@@ -268,6 +269,77 @@ async def test_resolved_tokens_are_cached_briefly(store):
     await links.revoke(BOB)
     assert await links.resolve(token) is None
     assert await links.resolve("") is None
+
+
+class GatedStore(MemoryStore):
+    """Holds linked-snapshot writes at a gate, to catch a push in the middle of storing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate: asyncio.Event | None = None
+        self.waiting = asyncio.Event()
+
+    async def put(self, key, value, *, collection=None, ttl=None):
+        if self.gate is not None and collection == LINKED_COLLECTION:
+            self.waiting.set()
+            await self.gate.wait()
+        await super().put(key, value, collection=collection, ttl=ttl)
+
+
+async def test_unlink_waits_for_a_push_already_storing():
+    store = GatedStore()
+    async with make_client(store) as client:
+        token = await link(client, ALICE)
+        assert (await push(client, token, {"name": "Main", "bank": [995, 1]})).status_code == 200
+
+        store.gate = asyncio.Event()
+        pushing = asyncio.create_task(push(client, token, {"name": "Main", "inventory": [995, 2]}))
+        await asyncio.wait_for(store.waiting.wait(), 5)
+        unlinking = asyncio.create_task(
+            client.post("/bot/unlink", json={"discord_id": ALICE}, headers=BOT)
+        )
+        await asyncio.sleep(0.05)
+        assert not unlinking.done()  # held until the push has stored what it was admitted for
+        store.gate.set()
+        assert (await pushing).status_code == 200
+        assert (await unlinking).json() == {"unlinked": True}
+
+    for kind in gim.LINKED_KINDS:
+        assert await store.get(f"{ALICE}/main/{kind}", collection=LINKED_COLLECTION) is None, kind
+
+
+async def test_a_token_resolved_before_a_relink_cannot_save_over_it(store):
+    links = LinkStore(store)
+    old, _ = await links.mint(ALICE)
+    stale = await links.resolve(old)
+    new, replaced = await links.mint(ALICE)
+    assert replaced
+
+    async with links.session(stale) as current:
+        assert current is None
+    assert (await links.get(ALICE)).token_hash == hash_token(new)
+    assert await links.resolve(new) is not None
+
+    stale = await links.resolve(new)
+    await links.revoke(ALICE)
+    async with links.session(stale) as current:
+        assert current is None
+    assert await links.get(ALICE) is None  # not brought back
+
+
+async def test_names_added_from_separate_copies_of_a_link_are_all_kept(store):
+    links = LinkStore(store)
+    token, _ = await links.mint(ALICE)
+    # Two pushes that each read the link before either saved (two clients, cold cache).
+    first, second = await links.resolve(token), (await links.get(ALICE))
+    assert first is not second
+
+    async def add(copy, name):
+        async with links.session(copy) as current:
+            assert await links.add_rsn(current, name)
+
+    await asyncio.gather(add(first, "Main"), add(second, "Alt"))
+    assert sorted((await links.get(ALICE)).rsns) == ["Alt", "Main"]
 
 
 # --- the bot's routes -------------------------------------------------------------------------

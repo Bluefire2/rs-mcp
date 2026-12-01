@@ -11,12 +11,22 @@ hash, so the store never holds something that could be replayed.
 Two documents per link, in the shared key-value store:
 - ``link_tokens/<token hash>`` -> the Discord user it belongs to
 - ``links/<discord id>`` -> the link itself
+
+Everything that changes a user's link, or writes what their token pushed, holds that user's lock
+(``session``, ``mint``, ``revoke``), and reads the link afresh once it has it. Without that, a
+push still in flight could save a link that was just re-minted or revoked over the new one, or
+store snapshots after an unlink deleted them; and two clients pushing new names at once could
+each save a copy without the other's name. The lock is per process, which is enough because the
+service runs as a single instance (deploy.sh sets --max-instances=1).
 """
 
+import asyncio
 import hashlib
 import secrets
 import time
-from collections.abc import Callable
+import weakref
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from key_value.aio.protocols.key_value import AsyncKeyValue
@@ -33,7 +43,7 @@ MAX_RSNS = 3
 MAX_RSN_LENGTH = 12
 
 # The plugin posts about once a second while its player is logged in. Remembering a token that
-# resolved saves a store read on each of those.
+# resolved saves a store read on each of those (the link itself is still read under the lock).
 CACHE_SECONDS = 60
 
 
@@ -60,6 +70,15 @@ class LinkStore:
         self._clock = clock
         # token hash -> (expiry, link). Only tokens that resolved, so at most one per link.
         self._cache: dict[str, tuple[float, Link]] = {}
+        # discord id -> its lock, kept only while someone holds or waits for it.
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    def _lock(self, discord_id: str) -> asyncio.Lock:
+        lock = self._locks.get(discord_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[discord_id] = lock
+        return lock
 
     async def get(self, discord_id: str) -> Link | None:
         raw = await self._store.get(discord_id, collection=LINKS)
@@ -75,22 +94,24 @@ class LinkStore:
     async def mint(self, discord_id: str) -> tuple[str, bool]:
         """A new token for this user, and whether it replaced one. The earlier token stops
         working; the names and snapshots it pushed are kept."""
-        existing = await self.get(discord_id)
-        if existing is not None:
-            await self._forget_token(existing.token_hash)
-        token = secrets.token_urlsafe(32)
-        link = Link(
-            discord_id=discord_id,
-            token_hash=hash_token(token),
-            created_at=datetime.now(UTC),
-            rsns=existing.rsns if existing is not None else [],
-        )
-        await self._save(link)
-        await self._store.put(link.token_hash, {"discord_id": discord_id}, collection=TOKENS)
-        return token, existing is not None
+        async with self._lock(discord_id):
+            existing = await self.get(discord_id)
+            if existing is not None:
+                await self._forget_token(existing.token_hash)
+            token = secrets.token_urlsafe(32)
+            link = Link(
+                discord_id=discord_id,
+                token_hash=hash_token(token),
+                created_at=datetime.now(UTC),
+                rsns=existing.rsns if existing is not None else [],
+            )
+            await self._save(link)
+            await self._store.put(link.token_hash, {"discord_id": discord_id}, collection=TOKENS)
+            return token, existing is not None
 
     async def resolve(self, token: str) -> Link | None:
-        """The link a plugin token belongs to, or None."""
+        """The link a plugin token belongs to, or None. The answer can be up to CACHE_SECONDS
+        old: anything that acts on it opens a ``session``, which checks it again."""
         if not token:
             return None
         token_hash = hash_token(token)
@@ -109,8 +130,25 @@ class LinkStore:
         self._cache[token_hash] = (self._clock() + CACHE_SECONDS, link)
         return link
 
+    @asynccontextmanager
+    async def session(self, link: Link) -> AsyncIterator[Link | None]:
+        """Hold this user's lock and yield their link as stored now, or None if it no longer
+        names ``link``'s token (re-minted or revoked since it was resolved). Store what the
+        token pushed inside the session, so an unlink can't run in between."""
+        async with self._lock(link.discord_id):
+            current = await self.get(link.discord_id)
+            if current is None or current.token_hash != link.token_hash:
+                self._cache.pop(link.token_hash, None)
+                yield None
+                return
+            cached = self._cache.get(current.token_hash)
+            if cached is not None:
+                self._cache[current.token_hash] = (cached[0], current)
+            yield current
+
     async def add_rsn(self, link: Link, name: str) -> bool:
-        """Whether this link may push for ``name``, recording the name if it is new."""
+        """Whether this link may push for ``name``, recording the name if it is new. ``link``
+        must come from a ``session`` that is still open."""
         wanted = normalize_rsn(name)
         if not 1 <= len(wanted) <= MAX_RSN_LENGTH:
             return False
@@ -122,12 +160,19 @@ class LinkStore:
         await self._save(link)
         return True
 
-    async def revoke(self, discord_id: str) -> Link | None:
-        """Remove the link and its token. Returns the link that was removed, so the caller can
-        delete what was stored for its names."""
-        link = await self.get(discord_id)
-        if link is None:
-            return None
-        await self._forget_token(link.token_hash)
-        await self._store.delete(discord_id, collection=LINKS)
-        return link
+    async def revoke(
+        self, discord_id: str, cleanup: Callable[[Link], Awaitable[None]] | None = None
+    ) -> Link | None:
+        """Remove the link and its token, and return the link that was removed. ``cleanup``
+        runs with the user's lock still held, once the token no longer works, to delete what
+        was stored for the link's names; the link document goes last, so an unlink that fails
+        half-way can be retried."""
+        async with self._lock(discord_id):
+            link = await self.get(discord_id)
+            if link is None:
+                return None
+            await self._forget_token(link.token_hash)
+            if cleanup is not None:
+                await cleanup(link)
+            await self._store.delete(discord_id, collection=LINKS)
+            return link

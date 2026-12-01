@@ -27,6 +27,8 @@ GIM_GROUP is set along with INGEST_TOKEN (the owner) or BOT_API_TOKENS (linked u
 
 import hmac
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -210,30 +212,48 @@ def register(mcp: FastMCP, settings: Settings, snapshots: SnapshotStore, links: 
             return PlainTextResponse("Unauthorized", status_code=401)
         return pusher
 
-    async def member_allowed(pusher: Pusher, name: str) -> bool:
-        if pusher.link is not None:
-            if await links.add_rsn(pusher.link, name):
-                return True
+    @asynccontextmanager
+    async def admitted(pusher: Pusher, name: str) -> AsyncIterator[bool]:
+        """Whether ``pusher`` may push for ``name``. Store the update inside the block: for a
+        linked user it holds their link's lock, so an unlink or re-link waits for it, and it
+        refuses a token that was re-minted or revoked after it was resolved."""
+        if pusher.link is None:
+            if normalize_rsn(name) in settings.ingest_rsns:
+                yield True
+                return
+            logger.warning(
+                "Rejected ingest request for player %r: not in INGEST_ALLOWED_RSNS", name
+            )
+            yield False
+            return
+        async with links.session(pusher.link) as current:
+            if current is None:
+                logger.warning(
+                    "Rejected ingest request from linked user %s: token replaced or revoked",
+                    pusher.link.discord_id,
+                )
+                yield False
+                return
+            if await links.add_rsn(current, name):
+                yield True
+                return
             # Not the name: it is whatever the client chose to send.
             logger.warning(
                 "Rejected ingest request from linked user %s: not a usable name, or the link "
                 "already has its %d names",
-                pusher.link.discord_id,
-                len(pusher.link.rsns),
+                current.discord_id,
+                len(current.rsns),
             )
-            return False
-        if normalize_rsn(name) in settings.ingest_rsns:
-            return True
-        logger.warning("Rejected ingest request for player %r: not in INGEST_ALLOWED_RSNS", name)
-        return False
+            yield False
 
     @mcp.custom_route("/api/group/{group}/am-i-in-group", methods=["GET"], include_in_schema=False)
     async def am_i_in_group(request: Request) -> Response:
         pusher = await identify(request)
         if isinstance(pusher, Response):
             return pusher
-        if not await member_allowed(pusher, request.query_params.get("member_name", "")):
-            return PlainTextResponse("Player is not a member of this group", status_code=401)
+        async with admitted(pusher, request.query_params.get("member_name", "")) as allowed:
+            if not allowed:
+                return PlainTextResponse("Player is not a member of this group", status_code=401)
         return JSONResponse({})
 
     @mcp.custom_route(
@@ -254,10 +274,13 @@ def register(mcp: FastMCP, settings: Settings, snapshots: SnapshotStore, links: 
         except ValidationError as exc:
             logger.warning("Rejected malformed ingest update: %s", exc.errors(include_input=False))
             return PlainTextResponse("Malformed update", status_code=400)
-        if not await member_allowed(pusher, update.name):
-            return PlainTextResponse("Player is not a member of this group", status_code=401)
-        _log_unknown_fields(update)
-        written = await apply_update(pusher.snapshots, update, pusher.kinds, pusher.collection_log)
+        async with admitted(pusher, update.name) as allowed:
+            if not allowed:
+                return PlainTextResponse("Player is not a member of this group", status_code=401)
+            _log_unknown_fields(update)
+            written = await apply_update(
+                pusher.snapshots, update, pusher.kinds, pusher.collection_log
+            )
         if written:
             who = f"linked user {pusher.link.discord_id}" if pusher.link else update.name
             logger.info("Stored %s for %s", ", ".join(written), who)

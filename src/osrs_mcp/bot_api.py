@@ -34,7 +34,7 @@ from osrs_mcp.config import Settings
 from osrs_mcp.errors import SourceError
 from osrs_mcp.game import normalize_rsn
 from osrs_mcp.ingest.gim import LINKED_KINDS, read_limited
-from osrs_mcp.links import LinkStore, display_rsn
+from osrs_mcp.links import Link, LinkStore, display_rsn
 from osrs_mcp.snapshots import SnapshotStore
 from osrs_mcp.sources import Sources
 from osrs_mcp.tools.bank import (
@@ -227,13 +227,17 @@ def register(
     async def unlink(body: UserBody) -> Response:
         if owner_id and body.discord_id == owner_id:
             return error(409, "owner", OWNER)
-        removed = await links.revoke(body.discord_id)
-        if removed is None:
-            return JSONResponse({"unlinked": False})
         store = snapshots.for_user(body.discord_id)
-        for name in removed.rsns:
-            for kind in LINKED_KINDS:
-                await store.delete(name, kind)
+
+        async def delete_snapshots(removed: Link) -> None:
+            for name in removed.rsns:
+                for kind in LINKED_KINDS:
+                    await store.delete(name, kind)
+
+        # Deleted under the link's lock, so a push already admitted finishes first and none
+        # can store anything after.
+        if await links.revoke(body.discord_id, delete_snapshots) is None:
+            return JSONResponse({"unlinked": False})
         logger.info("Unlinked Discord user %s and deleted their snapshots", body.discord_id)
         return JSONResponse({"unlinked": True})
 
