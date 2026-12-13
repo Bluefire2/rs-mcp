@@ -8,10 +8,10 @@ import java.util.Properties;
 /** Defaults chosen when the plugin was built, read from the build.properties Gradle writes. */
 public final class BuildDefaults
 {
-	static final String LOCAL_MCP_URL = "http://localhost:8000/public/mcp";
+	static final String LOCAL_ASK_URL = "http://localhost:8000/public/api/ask";
 
-	/** The Server URL setting's default: the build's defaultMcpUrl, or a local server. */
-	public static final String MCP_URL = load("defaultMcpUrl", LOCAL_MCP_URL);
+	/** The Server URL setting's default: the build's defaultAskUrl, or a local server. */
+	public static final String ASK_URL = load("defaultAskUrl", LOCAL_ASK_URL);
 
 	private BuildDefaults()
 	{

@@ -42,7 +42,6 @@ public class AssistantPanel extends PluginPanel
 	{
 		final Kind kind;
 		final StringBuilder text = new StringBuilder();
-		final StringBuilder thinking = new StringBuilder();
 
 		Entry(Kind kind, String text)
 		{
@@ -96,7 +95,6 @@ public class AssistantPanel extends PluginPanel
 		css.addRule("a { color: #7fb4ff; }");
 		css.addRule(".user { background-color: #3a3a3a; padding: 4px; margin-bottom: 6px; color: #ffffff; }");
 		css.addRule(".assistant { padding: 2px; margin-bottom: 6px; }");
-		css.addRule(".thinking { color: #8f8f8f; font-style: italic; margin-bottom: 4px; }");
 		css.addRule(".notice { color: #b0b0b0; font-style: italic; margin-bottom: 6px; }");
 		css.addRule(".error { color: #ff7b72; margin-bottom: 6px; }");
 		css.addRule(".who { color: #ff981f; font-weight: bold; }");
@@ -205,11 +203,6 @@ public class AssistantPanel extends PluginPanel
 	public void appendAnswer(String delta)
 	{
 		edit(() -> current().text.append(delta));
-	}
-
-	public void appendThinking(String delta)
-	{
-		edit(() -> current().thinking.append(delta));
 	}
 
 	/** Ends the current paragraph of the answer, so text after a tool call starts on its own. */
@@ -330,14 +323,8 @@ public class AssistantPanel extends PluginPanel
 						.append("</div>");
 					break;
 				case ASSISTANT:
-					html.append("<div class='assistant'>");
-					if (entry.thinking.length() > 0)
-					{
-						html.append("<div class='thinking'>")
-							.append(Markdown.escape(entry.thinking.toString().trim()).replace("\n", "<br>"))
-							.append("</div>");
-					}
-					html.append(Markdown.toHtml(entry.text.toString())).append("</div>");
+					html.append("<div class='assistant'>")
+						.append(Markdown.toHtml(entry.text.toString())).append("</div>");
 					break;
 				case NOTICE:
 					html.append("<div class='notice'>").append(Markdown.escape(entry.text.toString())).append("</div>");

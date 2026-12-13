@@ -42,4 +42,4 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Test and build the plugin jar
         # McpServerIntegrationTest skips without -PmcpUrl.
-        run: ./gradlew test shadowJar
+        run: ./gradlew test jar

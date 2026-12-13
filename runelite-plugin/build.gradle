@@ -1,6 +1,5 @@
 plugins {
     id 'java'
-    id 'com.gradleup.shadow' version '8.3.6'
 }
 
 repositories {
@@ -12,24 +11,19 @@ repositories {
 def runeLiteVersion = 'latest.release'
 
 configurations {
-    // The RuneLite client and dev tools, for `gradlew run` only. Kept apart from the plugin's own
-    // runtime classpath so the client never sees the SDK's unrelocated OkHttp 4.
+    // The RuneLite client and dev tools, for `gradlew run` only.
     runeliteClient
 }
 
 dependencies {
     compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
 
-    implementation 'com.anthropic:anthropic-java:3.16.0'
-    // Compile the MCP client against the same OkHttp as the SDK. RuneLite ships OkHttp 3, so the
-    // shadow jar relocates this one (see shadowJar below).
-    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-
     compileOnly 'org.projectlombok:lombok:1.18.36'
     annotationProcessor 'org.projectlombok:lombok:1.18.36'
 
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    // The same OkHttp as RuneLite's.
+    testImplementation 'com.squareup.okhttp3:mockwebserver:3.14.9'
     testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
 
     runeliteClient group: 'net.runelite', name: 'client', version: runeLiteVersion
@@ -47,20 +41,20 @@ group = 'com.osrsmcp'
 version = '0.1.0'
 
 // The Server URL setting's default is baked in at build time, so a deployment's address never has
-// to be committed: pass -PdefaultMcpUrl=... or put defaultMcpUrl=... in local.properties
+// to be committed: pass -PdefaultAskUrl=... or put defaultAskUrl=... in local.properties
 // (gitignored). Without either, it points at a local server.
 def localProperties = new Properties()
 def localPropertiesFile = file('local.properties')
 if (localPropertiesFile.exists()) {
     localPropertiesFile.withReader('UTF-8') { localProperties.load(it) }
 }
-def defaultMcpUrl = (findProperty('defaultMcpUrl') ?: localProperties.getProperty('defaultMcpUrl')
-    ?: 'http://localhost:8000/public/mcp').trim()
+def defaultAskUrl = (findProperty('defaultAskUrl') ?: localProperties.getProperty('defaultAskUrl')
+    ?: 'http://localhost:8000/public/api/ask').trim()
 
 processResources {
-    inputs.property('defaultMcpUrl', defaultMcpUrl)
+    inputs.property('defaultAskUrl', defaultAskUrl)
     filesMatching('com/osrsmcp/assistant/build.properties') {
-        expand(defaultMcpUrl: defaultMcpUrl)
+        expand(defaultAskUrl: defaultAskUrl)
     }
 }
 
@@ -70,41 +64,17 @@ tasks.withType(JavaCompile).configureEach {
     options.compilerArgs += ['-Xlint:deprecation']
 }
 
-// One jar with the plugin and its dependencies, for sideloading. Every bundled library RuneLite
-// also has (OkHttp, Okio) or might meet in another plugin (Jackson) is moved under our own package,
-// so the client's copies and ours never collide. Kotlin is not relocated: kotlin-reflect looks up
-// its own classes by name, and RuneLite doesn't ship Kotlin.
-shadowJar {
-    archiveClassifier.set('all')
-    def shaded = 'com.osrsmcp.assistant.shaded'
-    relocate 'okhttp3', "${shaded}.okhttp3"
-    relocate 'okio', "${shaded}.okio"
-    relocate 'com.fasterxml', "${shaded}.fasterxml"
-    relocate 'com.github.victools', "${shaded}.victools"
-    relocate 'io.opentelemetry', "${shaded}.opentelemetry"
-    relocate 'com.standardwebhooks', "${shaded}.standardwebhooks"
-    dependencies {
-        // RuneLite provides SLF4J and its logging backend.
-        exclude(dependency('org.slf4j:.*'))
-    }
-    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/versions/9/module-info.class'
-    mergeServiceFiles()
-}
-
-// Starts RuneLite with this plugin loaded, from the shaded jar, the same way a sideload runs it.
+// Starts RuneLite with this plugin loaded, from its jar, the same way a sideload runs it.
 tasks.register('run', JavaExec) {
     group = 'application'
     description = 'Runs the RuneLite client with the OSRS Assistant plugin loaded.'
-    dependsOn shadowJar, testClasses
-    classpath = files(shadowJar.archiveFile) + sourceSets.test.output + configurations.runeliteClient
+    dependsOn jar, testClasses
+    classpath = files(jar.archiveFile) + sourceSets.test.output + configurations.runeliteClient
     mainClass = 'com.osrsmcp.assistant.OsrsAssistantPluginTest'
     args '--developer-mode'
     jvmArgs '-ea'
 }
 
 test {
-    // Integration tests against a running server opt in with -PmcpUrl=... -PmcpToken=...
-    systemProperty 'mcpUrl', findProperty('mcpUrl') ?: ''
-    systemProperty 'mcpToken', findProperty('mcpToken') ?: ''
-    systemProperty 'expectedDefaultMcpUrl', defaultMcpUrl
+    systemProperty 'expectedDefaultAskUrl', defaultAskUrl
 }

@@ -1,25 +1,17 @@
 package com.osrsmcp.assistant;
 
-import com.anthropic.client.AnthropicClient;
-import com.anthropic.client.okhttp.AnthropicOkHttpClient;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.google.inject.Provides;
-import com.osrsmcp.assistant.harness.ChatHarness;
-import com.osrsmcp.assistant.harness.ChatListener;
-import com.osrsmcp.assistant.harness.Settings;
-import com.osrsmcp.assistant.mcp.McpClient;
-import com.osrsmcp.assistant.mcp.McpTool;
-import com.osrsmcp.assistant.tools.AssistantTool;
-import com.osrsmcp.assistant.tools.GameStateTools;
-import com.osrsmcp.assistant.tools.McpAssistantTool;
+import com.osrsmcp.assistant.ask.AskClient;
+import com.osrsmcp.assistant.ask.AskListener;
+import com.osrsmcp.assistant.game.GameSnapshot;
 import com.osrsmcp.assistant.ui.AssistantPanel;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -37,11 +29,16 @@ import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import okhttp3.OkHttpClient;
 
+/**
+ * A chat panel for the osrs-mcp server's assistant. The server runs the model and its tools; the
+ * plugin sends each question with the logged-in character and a snapshot of the game, and shows
+ * the answer as it streams back.
+ */
 @Slf4j
 @PluginDescriptor(
 	name = "OSRS Assistant",
-	description = "Chat with Claude about your account, using the osrs-mcp server and live client data",
-	tags = {"ai", "claude", "assistant", "chat", "wiki", "mcp"}
+	description = "Chat with an AI assistant about your account, using the osrs-mcp server and live client data",
+	tags = {"ai", "assistant", "chat", "wiki", "gemini"}
 )
 public class OsrsAssistantPlugin extends Plugin
 {
@@ -58,19 +55,22 @@ public class OsrsAssistantPlugin extends Plugin
 	private ItemManager itemManager;
 
 	@Inject
+	private OkHttpClient okHttpClient;
+
+	@Inject
+	private Gson gson;
+
+	@Inject
 	private OsrsAssistantConfig config;
 
-	private final ObjectMapper mapper = new ObjectMapper();
 	private AssistantPanel panel;
 	private NavigationButton navButton;
 	private ExecutorService chatExecutor;
-	private ExecutorService toolExecutor;
 	private OkHttpClient http;
-	private GameStateTools gameState;
+	private GameSnapshot game;
 
-	// Written only on chatExecutor; read elsewhere only to cancel.
-	private volatile ChatHarness harness;
-	private AnthropicClient anthropic;
+	// Replaced on chatExecutor; read elsewhere only to cancel.
+	private volatile AskClient conversation;
 
 	@Provides
 	OsrsAssistantConfig provideConfig(ConfigManager configManager)
@@ -82,11 +82,11 @@ public class OsrsAssistantPlugin extends Plugin
 	protected void startUp()
 	{
 		chatExecutor = Executors.newSingleThreadExecutor(r -> daemon(r, "osrs-assistant-chat"));
-		toolExecutor = Executors.newFixedThreadPool(4, r -> daemon(r, "osrs-assistant-tools"));
-		http = new OkHttpClient.Builder()
-			.callTimeout(60, TimeUnit.SECONDS)
+		// An answer streams for as long as the model works; only a long silence is a failure.
+		http = okHttpClient.newBuilder()
+			.readTimeout(2, TimeUnit.MINUTES)
 			.build();
-		gameState = new GameStateTools(client, clientThread, itemManager, mapper);
+		game = new GameSnapshot(client, clientThread, itemManager);
 
 		panel = new AssistantPanel();
 		panel.setOnSend(this::send);
@@ -105,16 +105,9 @@ public class OsrsAssistantPlugin extends Plugin
 	protected void shutDown()
 	{
 		clientToolbar.removeNavigation(navButton);
-		ChatHarness running = harness;
-		if (running != null)
-		{
-			running.cancel();
-		}
-		chatExecutor.submit(this::closeSession);
-		chatExecutor.shutdown();
-		toolExecutor.shutdownNow();
-		http.dispatcher().executorService().shutdown();
-		http.connectionPool().evictAll();
+		stop();
+		conversation = null;
+		chatExecutor.shutdownNow();
 		panel.dispose();
 		panel = null;
 	}
@@ -127,9 +120,9 @@ public class OsrsAssistantPlugin extends Plugin
 			return;
 		}
 		chatExecutor.submit(() -> {
-			if (harness != null)
+			if (conversation != null)
 			{
-				closeSession();
+				conversation = null;
 				panel.addNotice("Settings changed. Your next message starts a new conversation.");
 			}
 		});
@@ -142,17 +135,25 @@ public class OsrsAssistantPlugin extends Plugin
 		chatExecutor.submit(() -> {
 			try
 			{
-				if (harness == null)
+				String token = config.token().trim();
+				if (token.isEmpty())
 				{
-					panel.setStatus("Connecting…");
-					harness = openSession();
+					panel.addError("Set the server token in the plugin settings first. Whoever runs the "
+						+ "osrs-mcp server can give you one.");
+					return;
 				}
-				harness.send(text, listener());
+				if (conversation == null)
+				{
+					conversation = new AskClient(http, gson, config.askUrl().trim(), token);
+				}
+				panel.setStatus("Thinking…");
+				JsonObject player = game.player();
+				JsonObject live = config.liveTools() ? game.live() : null;
+				conversation.ask(text, player, live, listener());
 			}
 			catch (Exception e)
 			{
-				log.warn("Couldn't start the assistant", e);
-				closeSession();
+				log.warn("The assistant failed", e);
 				panel.addError(e.getMessage() == null ? e.toString() : e.getMessage());
 			}
 			finally
@@ -164,7 +165,7 @@ public class OsrsAssistantPlugin extends Plugin
 
 	private void stop()
 	{
-		ChatHarness running = harness;
+		AskClient running = conversation;
 		if (running != null)
 		{
 			running.cancel();
@@ -173,116 +174,35 @@ public class OsrsAssistantPlugin extends Plugin
 
 	private void newChat()
 	{
-		stop();
+		AskClient running = conversation;
+		if (running != null)
+		{
+			running.cancel();
+			running.reset();
+		}
 		panel.clear();
-		chatExecutor.submit(this::closeSession);
 	}
 
-	/** Connects to Claude and the MCP server and gathers the tools. Runs on chatExecutor. */
-	private ChatHarness openSession() throws Exception
+	private AskListener listener()
 	{
-		String apiKey = config.apiKey().trim();
-		try
-		{
-			anthropic = apiKey.isEmpty()
-				? AnthropicOkHttpClient.fromEnv()
-				: AnthropicOkHttpClient.builder().apiKey(apiKey).build();
-		}
-		catch (Exception e)
-		{
-			throw new IllegalStateException("No Anthropic credentials. Set the API key in the plugin settings, "
-				+ "or set ANTHROPIC_API_KEY before starting RuneLite.", e);
-		}
-
-		List<AssistantTool> tools = new ArrayList<>();
-		if (config.liveTools())
-		{
-			tools.addAll(gameState.tools());
-		}
-
-		String serverInstructions = null;
-		String url = config.mcpUrl().trim();
-		if (!url.isEmpty())
-		{
-			try
-			{
-				McpClient mcp = new McpClient(http, mapper, url, config.mcpToken().trim());
-				mcp.initialize();
-				for (McpTool tool : mcp.listTools())
-				{
-					tools.add(new McpAssistantTool(mcp, tool, gameState::playerName));
-				}
-				serverInstructions = mcp.getInstructions();
-			}
-			catch (Exception e)
-			{
-				log.warn("Couldn't connect to the MCP server at {}", url, e);
-				panel.addNotice("Couldn't connect to the OSRS MCP server (" + e.getMessage() + "). "
-					+ (config.liveTools() ? "Answering with live client data only." : "Answering without tools."));
-			}
-		}
-
-		Settings settings = new Settings(config.model().trim(), config.effort().name(), config.showThinking());
-		ChatHarness created = new ChatHarness(anthropic, mapper, toolExecutor, settings, tools,
-			SystemPrompt.build(serverInstructions), gameState::playerSummary);
-		log.debug("Assistant session with tools {}", created.toolNames());
-		return created;
-	}
-
-	private void closeSession()
-	{
-		harness = null;
-		if (anthropic != null)
-		{
-			try
-			{
-				anthropic.close();
-			}
-			catch (Exception e)
-			{
-				log.debug("Closing the Anthropic client", e);
-			}
-			anthropic = null;
-		}
-	}
-
-	private ChatListener listener()
-	{
-		return new ChatListener()
+		return new AskListener()
 		{
 			@Override
-			public void onTextDelta(String text)
+			public void onText(String text)
 			{
+				panel.setStatus(null);
 				panel.appendAnswer(text);
 			}
 
 			@Override
-			public void onThinkingDelta(String text)
-			{
-				panel.appendThinking(text);
-			}
-
-			@Override
-			public void onToolCall(String toolName)
+			public void onTool(String name)
 			{
 				panel.breakAnswer();
-				panel.setStatus("Using " + toolName + "…");
+				panel.setStatus(toolStatus(name));
 			}
 
 			@Override
-			public void onStatus(String status)
-			{
-				panel.setStatus(status);
-			}
-
-			@Override
-			public void onNotice(String notice)
-			{
-				panel.addNotice(notice);
-			}
-
-			@Override
-			public void onTurnComplete()
+			public void onDone()
 			{
 				panel.setStatus(null);
 			}
@@ -293,6 +213,24 @@ public class OsrsAssistantPlugin extends Plugin
 				panel.addError(message);
 			}
 		};
+	}
+
+	/** "Checking get_live_bank…" reads badly; say what the tool looks at. */
+	static String toolStatus(String name)
+	{
+		if (name.startsWith("get_live_"))
+		{
+			return "Checking your game client…";
+		}
+		if (name.contains("wiki"))
+		{
+			return "Reading the OSRS Wiki…";
+		}
+		if (name.contains("price"))
+		{
+			return "Checking Grand Exchange prices…";
+		}
+		return "Looking up " + name.replaceFirst("^get_", "").replace('_', ' ') + "…";
 	}
 
 	private static Thread daemon(Runnable runnable, String name)
