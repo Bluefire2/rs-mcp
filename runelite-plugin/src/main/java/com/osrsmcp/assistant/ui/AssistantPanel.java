@@ -79,7 +79,10 @@ public class AssistantPanel extends PluginPanel
 		title.setForeground(Color.WHITE);
 		JButton newChat = new JButton("New chat");
 		newChat.setToolTipText("Start a new conversation");
-		newChat.addActionListener(e -> onNewChat.run());
+		newChat.addActionListener(e -> {
+			onNewChat.run();
+			focusInput();
+		});
 		header.add(title, BorderLayout.WEST);
 		header.add(newChat, BorderLayout.EAST);
 		add(header, BorderLayout.NORTH);
@@ -158,6 +161,19 @@ public class AssistantPanel extends PluginPanel
 		renderTimer = new Timer(100, e -> renderIfDirty());
 		renderTimer.start();
 		addNotice("Ask about your account, quests, gear, prices or anything on the OSRS Wiki.");
+	}
+
+	/** Puts the cursor in the input box when the panel is opened, so typing goes straight there. */
+	@Override
+	public void onActivate()
+	{
+		focusInput();
+	}
+
+	/** Moves keyboard focus to the input box once the panel is laid out. */
+	public void focusInput()
+	{
+		SwingUtilities.invokeLater(input::requestFocusInWindow);
 	}
 
 	/** Stops the repaint timer. Call when the plugin shuts down. */
