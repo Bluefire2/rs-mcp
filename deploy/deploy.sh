@@ -166,6 +166,19 @@ create_secret osrs-mcp-storage-encryption-key "$(new_fernet)"
 # Bearer token(s) for the public endpoint (<PUBLIC_URL>/public/mcp), comma-separated, one per
 # consumer. Read it with `gcloud secrets versions access latest --secret=osrs-mcp-public-api-tokens`.
 create_secret osrs-mcp-public-api-tokens "$(new_key)"
+# The browser extension's /api/ask, only when .env has GEMINI_API_KEY (ASK_MODEL is then
+# required). ASK_TOKEN is generated for the cloud; read it with
+# `gcloud secrets versions access latest --secret=osrs-mcp-ask-token` and paste it into the
+# extension's settings.
+ASK_ENABLED=0
+if [[ -n "$(env_value GEMINI_API_KEY)" ]]; then
+  require ASK_MODEL
+  ASK_ENABLED=1
+  create_secret osrs-mcp-gemini-api-key "$(env_value GEMINI_API_KEY)"
+  create_secret osrs-mcp-ask-token "$(new_key)"
+else
+  echo "  no GEMINI_API_KEY in $ENV_FILE: /api/ask secrets skipped"
+fi
 
 # --- build --------------------------------------------------------------------------------------
 
@@ -190,6 +203,7 @@ ENV_VARS=(
   "CONTACT=$(env_value CONTACT)"
   "GIM_GROUP=$(env_value GIM_GROUP)"
 )
+[[ $ASK_ENABLED -eq 1 ]] && ENV_VARS+=("ASK_MODEL=$(env_value ASK_MODEL)")
 # "^##^" makes ## the list separator (gcloud topic escaping), so values may contain commas and
 # the @ of email addresses.
 ENV_ARG="^##^$(printf '%s##' "${ENV_VARS[@]}")"
@@ -199,6 +213,9 @@ INGEST_TOKEN=osrs-mcp-ingest-token:latest,\
 JWT_SIGNING_KEY=osrs-mcp-jwt-signing-key:latest,\
 STORAGE_ENCRYPTION_KEY=osrs-mcp-storage-encryption-key:latest,\
 PUBLIC_API_TOKENS=osrs-mcp-public-api-tokens:latest"
+if [[ $ASK_ENABLED -eq 1 ]]; then
+  SECRETS_ARG+=",GEMINI_API_KEY=osrs-mcp-gemini-api-key:latest,ASK_TOKEN=osrs-mcp-ask-token:latest"
+fi
 
 run run deploy "$SERVICE" --image="$IMAGE" --region="$REGION" \
   --service-account="$SA" --allow-unauthenticated \
@@ -241,3 +258,5 @@ log "Done. Connector URL: $PUBLIC_URL/mcp"
 echo "  Google OAuth redirect URI: $PUBLIC_URL/auth/callback"
 echo "  RuneLite plugin base URL:  $PUBLIC_URL"
 echo "  Public endpoint (bots):    $PUBLIC_URL/public/mcp"
+[[ $ASK_ENABLED -eq 1 ]] && echo "  Browser extension server:  $PUBLIC_URL (token: secret osrs-mcp-ask-token)"
+exit 0

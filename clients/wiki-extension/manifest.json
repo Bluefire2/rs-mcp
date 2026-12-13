@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "OSRS Wiki: Ask",
+  "version": "0.1.0",
+  "description": "Ask questions about the OSRS Wiki page you're reading, answered with your osrs-mcp server's tools.",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "storage", "scripting"],
+  "host_permissions": ["https://oldschool.runescape.wiki/*"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "action": { "default_title": "Ask about this wiki page" }
+}

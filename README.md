@@ -226,6 +226,23 @@ Then:
 
 The random URL changes every time the tunnel starts, so this is for one-off checks only.
 
+#### Asking about the wiki page you're reading
+
+[clients/wiki-bookmarklet/index.html](clients/wiki-bookmarklet/index.html) makes an **Ask Claude** bookmark
+for the OSRS Wiki. Open the file in your browser and drag the button to the bookmarks bar.
+
+On a wiki page, select text if you want (optional), click the bookmark and type a question.
+claude.ai opens in a new tab with the message filled in but not sent. The message gives the
+page, the section you're reading (or the one your selection starts in) and the selected text,
+and asks Claude to read the page with `get_wiki_page`. Review it and press Enter. The connector
+above must be set up and turned on for the chat.
+
+Nothing is hosted and the server doesn't change. Selections are cut to 2,000 characters to
+keep the URL short.
+
+For answers in a panel next to the page instead, without switching to claude.ai, use the
+[browser extension](#browser-extension).
+
 ### Claude Code
 
 ```bash
@@ -343,6 +360,28 @@ with your `DEFAULT_ACCOUNT_TYPE` and checks quest and diary requirements with yo
 while `osrs-public` treats them as regular accounts unless `account_type` is passed. For an
 ironman owner, the public server gives the right answers for other, non-ironman players.
 Connecting both is also the easiest way to see exactly what a bot will see.
+
+## Browser extension
+
+[clients/wiki-extension](clients/wiki-extension) is a Chrome side panel for the OSRS Wiki. Ask a
+question about the page you're reading; the answer streams into the panel next to it. It sends
+the page, the section you're on and any selected text to this server's `POST /api/ask`, where
+Google's Gemini API answers using the private server's read-only tools (wiki, prices, your stats,
+quests, bank and gear). Setup and use: [clients/wiki-extension/README.md](clients/wiki-extension/README.md).
+
+Server settings, in `.env` (all three are needed; the route is off until `ASK_TOKEN` is set):
+
+| Setting | What it is |
+|---|---|
+| `ASK_TOKEN` | Bearer token the extension sends. Generate with `python -m osrs_mcp.keys`. Anyone with it can read your bank and gear through the model, so treat it like a password |
+| `GEMINI_API_KEY` | Your Gemini API key. On Gemini's free tier, Google may use prompts and responses (which include your account data) to improve its products |
+| `ASK_MODEL` | A Gemini model id. `python -m uv run python -m osrs_mcp.ask --models` lists the ones your key can use |
+
+`/api/ask` is outside the Google sign-in, like the RuneLite ingest routes: the token protects
+it. The conversation is kept by the extension and sent back with each question, so the server
+stores nothing. Calls to Gemini are billed to your key; the panel shows the tokens each answer
+used. `deploy/deploy.sh` sets it up on Cloud Run when `.env` has `GEMINI_API_KEY`, with a fresh
+`ASK_TOKEN` in the `osrs-mcp-ask-token` secret.
 
 ## Development
 
