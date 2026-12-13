@@ -46,6 +46,24 @@ java {
 group = 'com.osrsmcp'
 version = '0.1.0'
 
+// The Server URL setting's default is baked in at build time, so a deployment's address never has
+// to be committed: pass -PdefaultMcpUrl=... or put defaultMcpUrl=... in local.properties
+// (gitignored). Without either, it points at a local server.
+def localProperties = new Properties()
+def localPropertiesFile = file('local.properties')
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader('UTF-8') { localProperties.load(it) }
+}
+def defaultMcpUrl = (findProperty('defaultMcpUrl') ?: localProperties.getProperty('defaultMcpUrl')
+    ?: 'http://localhost:8000/public/mcp').trim()
+
+processResources {
+    inputs.property('defaultMcpUrl', defaultMcpUrl)
+    filesMatching('com/osrsmcp/assistant/build.properties') {
+        expand(defaultMcpUrl: defaultMcpUrl)
+    }
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release.set(11)
@@ -88,4 +106,5 @@ test {
     // Integration tests against a running server opt in with -PmcpUrl=... -PmcpToken=...
     systemProperty 'mcpUrl', findProperty('mcpUrl') ?: ''
     systemProperty 'mcpToken', findProperty('mcpToken') ?: ''
+    systemProperty 'expectedDefaultMcpUrl', defaultMcpUrl
 }

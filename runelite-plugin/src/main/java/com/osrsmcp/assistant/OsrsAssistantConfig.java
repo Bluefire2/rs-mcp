@@ -81,13 +81,13 @@ public interface OsrsAssistantConfig extends Config
 	@ConfigItem(
 		keyName = "mcpUrl",
 		name = "Server URL",
-		description = "The public MCP endpoint, for example https://<host>/public/mcp or http://localhost:8000/public/mcp",
+		description = "The public MCP endpoint, for example https://<host>/public/mcp. The default was set when the plugin was built",
 		section = mcpSection,
 		position = 0
 	)
 	default String mcpUrl()
 	{
-		return "http://localhost:8000/public/mcp";
+		return BuildDefaults.MCP_URL;
 	}
 
 	@ConfigItem(

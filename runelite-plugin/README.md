@@ -54,9 +54,24 @@ plugin list) to set:
 | Model | `claude-opus-5-5` | Any Claude model ID |
 | Effort | Medium | How hard Claude thinks. Higher is slower and costs more |
 | Show thinking summaries | off | Shows a short summary of Claude's reasoning above each answer |
-| Server URL | `http://localhost:8000/public/mcp` | Your deployment's `<PUBLIC_BASE_URL>/public/mcp` |
+| Server URL | set at build time | Your deployment's `<PUBLIC_BASE_URL>/public/mcp`. See below |
 | Bearer token | blank | One of the server's `PUBLIC_API_TOKENS` |
 | Share live game state | on | Turns the three `get_live_*` tools on or off |
+
+### Building for your own server
+
+The Server URL setting's default is set when the plugin is built, so your deployment's address
+never has to be committed. Put it in `local.properties` in this directory, which git ignores:
+
+```properties
+defaultMcpUrl=https://<your PUBLIC_BASE_URL>/public/mcp
+```
+
+or pass `-PdefaultMcpUrl=...` to Gradle. Without either, the default is
+`http://localhost:8000/public/mcp`. Anyone you give the jar to then only needs a token from you.
+Keep the token out of the build: a jar is a zip file, so a built-in token is readable by anyone who
+has it. RuneLite keeps a value someone typed into the setting, so a new default only reaches people
+who never changed it.
 
 Changing a setting starts a new conversation on your next message. **New chat** clears it at any
 time, and **Stop** cancels an answer in progress.

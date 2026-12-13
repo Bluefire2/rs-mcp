@@ -10,3 +10,4 @@ dist/
 # RuneLite plugin build output
 /runelite-plugin/build/
 /runelite-plugin/.gradle/
+/runelite-plugin/local.properties
