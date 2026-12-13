@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ask Claude about this wiki page: bookmarklet</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; color: #222; }
+  a.bm { display: inline-block; padding: .5rem 1rem; border-radius: .5rem; background: #c96442; color: #fff; text-decoration: none; font-weight: 600; }
+  code, pre { background: #f3f1ee; border-radius: .25rem; }
+  code { padding: 0 .25rem; }
+  pre { padding: 1rem; overflow-x: auto; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>Ask Claude about this wiki page</h1>
+<p>Drag this to your bookmarks bar:</p>
+<p><a class="bm" id="bookmarklet" href="#">Ask Claude</a></p>
+<p>On any OSRS Wiki page, select some text if you want to ask about one part of it, then click the
+bookmark. Type your question (or leave it blank). claude.ai opens in a new tab with a message
+ready that names the page, the section you're reading and your selection. Check it, then press
+Enter.</p>
+<p>Claude reads the page with the <a href="https://github.com/Bluefire2/rs-mcp">osrs-mcp</a>
+server's <code>get_wiki_page</code> tool, so the server has to be connected to your claude.ai
+account and turned on for the chat.</p>
+<p>The link is built from the source below when this page loads. To change the bookmarklet, edit
+the source in this file, reopen the page and drag the link again.</p>
+
+<pre id="source-view"></pre>
+
+<script id="bookmarklet-source" type="text/plain">
+(() => {
+  const MAX_SELECTION = 2000;
+  const onWiki = location.hostname === 'oldschool.runescape.wiki';
+  const mwc = window.mw && mw.config;
+
+  const title = onWiki && mwc ? mwc.get('wgPageName').replace(/_/g, ' ')
+    : document.title.replace(/ - OSRS Wiki$/, '');
+
+  /* The section being read, with its parent headings, e.g. "Drops > 100%": the section the
+     selection starts in, or with nothing selected the last heading above the top third of
+     the screen. */
+  const sel = window.getSelection();
+  const anchor = sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0).startContainer : null;
+  const line = window.innerHeight / 3;
+  const isAbove = (h) => anchor
+    ? Boolean(h.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING)
+    : h.getBoundingClientRect().top <= line;
+  const path = [];
+  for (const h of document.querySelectorAll('.mw-heading h2, .mw-heading h3, .mw-heading h4')) {
+    if (!isAbove(h)) break;
+    const level = Number(h.tagName[1]) - 2;
+    path.length = level;
+    path[level] = h.textContent.trim();
+  }
+  const section = path.filter(Boolean).join(' > ');
+
+  let selection = String(sel).trim().replace(/\s+\n/g, '\n');
+  if (selection.length > MAX_SELECTION) selection = selection.slice(0, MAX_SELECTION) + ' […]';
+
+  const question = window.prompt('Ask Claude about "' + title + '"' + (section ? ' (' + section + ')' : ''), '');
+  if (question === null) return;
+
+  const lines = ['I\'m reading the OSRS Wiki page "' + title + '": ' + location.href.split('#')[0]];
+  if (section) lines.push('I\'m on the section "' + section + '".');
+  lines.push('Read the page with get_wiki_page'
+    + (path[0] ? ' (the "' + path[0] + '" section, plus the intro if you need it)' : '')
+    + ' before answering. If the answer depends on my account, check my stats, quests or bank too.');
+  if (selection) lines.push('', 'The part I selected:', '"""', selection, '"""');
+  lines.push('', question.trim() || '(My question follows.)');
+
+  window.open('https://claude.ai/new?q=' + encodeURIComponent(lines.join('\n')), '_blank');
+})();
+</script>
+<script>
+  const src = document.getElementById('bookmarklet-source').textContent.trim();
+  document.getElementById('source-view').textContent = src;
+  document.getElementById('bookmarklet').href = 'javascript:' + encodeURIComponent(src);
+</script>
+</body>
+</html>

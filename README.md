@@ -226,6 +226,20 @@ Then:
 
 The random URL changes every time the tunnel starts, so this is for one-off checks only.
 
+#### Asking about the wiki page you're reading
+
+[clients/wiki-bookmarklet/index.html](clients/wiki-bookmarklet/index.html) makes an **Ask Claude** bookmark
+for the OSRS Wiki. Open the file in your browser and drag the button to the bookmarks bar.
+
+On a wiki page, select text if you want (optional), click the bookmark and type a question.
+claude.ai opens in a new tab with the message filled in but not sent. The message gives the
+page, the section you're reading (or the one your selection starts in) and the selected text,
+and asks Claude to read the page with `get_wiki_page`. Review it and press Enter. The connector
+above must be set up and turned on for the chat.
+
+Nothing is hosted and the server doesn't change. Selections are cut to 2,000 characters to
+keep the URL short.
+
 ### Claude Code
 
 ```bash
