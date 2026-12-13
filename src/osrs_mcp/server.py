@@ -75,9 +75,12 @@ def create_app(
     return mcp
 
 
-def create_public_app(settings: Settings, sources: Sources) -> FastMCP:
-    """The public endpoint: public-data tools for any player, behind PUBLIC_API_TOKENS. No
-    ingest, pages or health check; those stay on the owner's app."""
+def create_public_app(
+    settings: Settings, sources: Sources, gemini_client: Any | None = None
+) -> FastMCP:
+    """The public endpoint: public-data tools for any player, behind PUBLIC_API_TOKENS, and
+    /api/ask with those tools when the server has a Gemini key. No ingest, pages or health check;
+    those stay on the owner's app."""
     mcp = FastMCP(
         "osrs-mcp-public",
         instructions=PUBLIC_INSTRUCTIONS,
@@ -86,6 +89,7 @@ def create_public_app(settings: Settings, sources: Sources) -> FastMCP:
         mask_error_details=True,
     )
     public.register(mcp, sources)
+    ask.register_public(mcp, settings, gemini_client)
     return mcp
 
 

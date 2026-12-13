@@ -1,12 +1,22 @@
-"""``POST /api/ask``: answer a question with Gemini, using this server's own tools. For the browser
-extension in ``clients/wiki-extension``, which shows the answer next to the OSRS Wiki page being
-read.
+"""``POST /api/ask``: answer a question with Gemini, using this server's own tools. This is the one
+chat harness: the browser extension in ``clients/wiki-extension`` shows its answers next to the
+OSRS Wiki page being read, and the RuneLite plugin in ``runelite-plugin`` inside the game client.
 
-The extension can't do the Google sign-in the MCP endpoint needs, so like the ingest routes this
-is a ``custom_route`` (outside FastMCP's OAuth middleware) behind its own secret, ``ASK_TOKEN``,
-sent as ``Authorization: Bearer <token>``. Whoever holds it can read the owner's bank and gear
-through the model, so it is as sensitive as the Google sign-in. The route is off (404) until
-ASK_TOKEN is set.
+It is served twice, as a ``custom_route`` outside FastMCP's auth middleware, since neither client
+can do the Google sign-in:
+
+- ``<PUBLIC_BASE_URL>/api/ask`` on the owner's app, with the owner's tools (bank and gear
+  included), behind ``ASK_TOKEN``. Whoever holds it can read the owner's bank and gear through the
+  model, so it is as sensitive as the Google sign-in. Off (404) until ASK_TOKEN is set.
+- ``<PUBLIC_BASE_URL>/public/api/ask`` on the public app, with the public tools, behind any of
+  ``PUBLIC_API_TOKENS``. It runs on the server's Gemini key for whoever holds a token. Off (404)
+  until both PUBLIC_API_TOKENS and GEMINI_API_KEY are set.
+
+Both take ``Authorization: Bearer <token>``. A request may say who is asking (``player``: the
+RuneLite plugin sends the logged-in character) and carry a ``live`` snapshot of the game client
+(bank, inventory, gear, location, current levels). The snapshot is offered to the model as
+``get_live_*`` tools for that request only; it is never stored. When the model leaves ``rsn``
+(or ``account_type``) out of a tool call, the asking player's is filled in.
 
 The model calls the tools in-process (``FastMCP.call_tool``): no second HTTP hop, no OAuth. Only
 read-only tools are offered; ``refresh_gains_tracking`` writes to Wise Old Man.
@@ -34,7 +44,7 @@ import json
 import logging
 import sys
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, get_args
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import FastMCPError
@@ -46,7 +56,7 @@ from pydantic import ValidationError as PydanticValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
-from osrs_mcp.config import Settings, get_settings
+from osrs_mcp.config import AccountType, Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -62,19 +72,27 @@ MAX_TOOL_RESULT_CHARS = 60_000
 MAX_OUTPUT_TOKENS = 16_000
 
 SYSTEM = """\
-You answer questions about Old School RuneScape in a narrow side panel next to the OSRS Wiki \
-page the user is reading. Each question says which page and section they are on, and may quote \
-text they selected.
+You answer questions about Old School RuneScape in a narrow side panel: either next to the OSRS \
+Wiki page the user is reading, or inside their RuneLite game client. Each question says where it \
+comes from: the wiki page and section (perhaps with text they selected), or the character they \
+are playing.
 
-When the question is about the page, read it with get_wiki_page before answering (the section \
-they are on, or the intro), rather than answering from memory. When the answer depends on the \
-user's own account (levels, quests, diaries, bank, gear, kill counts), check it with the tools \
-instead of asking; the tools default to the user's own account.
+When the question is about a wiki page, read it with get_wiki_page before answering (the section \
+they are on, or the intro), rather than answering from memory. Look up any other game fact you \
+aren't sure of (drop rates, requirements, quest steps, strategies) on the wiki too. When the \
+answer depends on the user's own account (levels, quests, diaries, bank, gear, kill counts), \
+check it with the tools instead of asking; the tools default to the user's own account.
 
-Answer directly and briefly: the panel is about 400 pixels wide. Prefer short paragraphs and \
-bullet lists, use bold for the key fact, and use a table only when comparing a few items. Say \
-how fresh account data is when it matters. If the page or the tools don't settle the question, \
-say so."""
+When get_live_* tools are offered, they read the game client right now: prefer them for what \
+changes as you play (bank, inventory, worn gear, location, current and boosted levels, run \
+energy). The hiscores only update when the player logs out or hops.
+
+Answer directly and briefly: the panel is 230 to 400 pixels wide. Prefer short paragraphs and \
+bullet lists and use bold for the key fact. Use a table only on the wiki, and only to compare a \
+few items. Say how fresh account data is when it matters. If the page or the tools don't settle \
+the question, say so. Never ask for passwords, bank PINs or authenticator codes."""
+
+ACCOUNT_TYPES = get_args(AccountType)
 
 
 class PageContext(BaseModel):
@@ -86,11 +104,45 @@ class PageContext(BaseModel):
     selection: str = Field(default="", max_length=6000)
 
 
+class PlayerContext(BaseModel):
+    """Who is asking: the character logged in to the RuneLite client."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(default="", max_length=20)
+    # One of ACCOUNT_TYPES; anything else is dropped rather than passed to the hiscores tools.
+    account_type: str = Field(default="", max_length=20)
+
+
+class BankItem(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(max_length=200)
+    quantity: int = 0
+    # Grand Exchange price of one, as the client has it.
+    ge_price: int = 0
+
+
+class LiveState(BaseModel):
+    """A snapshot of the game client, taken when the question was sent. Everything but the bank
+    is passed to the model as the client sent it."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    player: dict[str, Any] | None = None
+    inventory: list[dict[str, Any]] | None = None
+    equipment: list[dict[str, Any]] | None = None
+    # None when the bank hasn't been opened since login, so the client doesn't know it.
+    bank: list[BankItem] | None = Field(default=None, max_length=5000)
+
+
 class AskRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     question: str = Field(min_length=1, max_length=4000)
     page: PageContext | None = None
+    player: PlayerContext | None = None
+    live: LiveState | None = None
     # The `history` from the previous answer's `done` event, unchanged.
     history: list[types.Content] = Field(default_factory=list, max_length=MAX_HISTORY)
 
@@ -102,6 +154,11 @@ class AskError(Exception):
 def user_message(req: AskRequest) -> str:
     """The question, with the page it is about. The selection is wiki text, so it is quoted."""
     lines = []
+    player = req.player
+    if player and player.name.strip():
+        kind = f" ({player.account_type} account)" if account_type(req) else ""
+        lines.append(f"I'm playing as {player.name.strip()}{kind} in the RuneLite client.")
+        lines.append("")
     page = req.page
     if page and page.title:
         where = f" ({page.url})." if page.url else "."
@@ -123,10 +180,118 @@ def dump(content: types.Content) -> dict[str, Any]:
     return content.model_dump(mode="json", exclude_none=True)
 
 
+def account_type(req: AskRequest) -> str:
+    kind = (req.player.account_type if req.player else "").strip().lower()
+    return kind if kind in ACCOUNT_TYPES else ""
+
+
 def declaration(tool: Tool) -> types.FunctionDeclaration:
+    schema = dict(tool.parameters or {})
+    required = list(schema.get("required") or [])
+    if "rsn" in required:
+        # The public tools require a name; the asking player's is filled in when it's left out.
+        required.remove("rsn")
+        if required:
+            schema["required"] = required
+        else:
+            schema.pop("required")
+        properties = dict(schema.get("properties") or {})
+        rsn = dict(properties.get("rsn") or {})
+        rsn["description"] = (rsn.get("description") or "The player's RuneScape name.").rstrip(
+            "."
+        ) + ". Omit it for the player asking, when the question says who that is."
+        properties["rsn"] = rsn
+        schema["properties"] = properties
     return types.FunctionDeclaration(
-        name=tool.name, description=tool.description or "", parameters_json_schema=tool.parameters
+        name=tool.name, description=tool.description or "", parameters_json_schema=schema
     )
+
+
+LIVE_DECLARATIONS = [
+    types.FunctionDeclaration(
+        name="get_live_player_state",
+        description=(
+            "The logged-in character right now, from the game client: name, account type, world, "
+            "location, combat level, run energy, special attack, weight, and every skill's real "
+            "level, current (boosted or drained) level and XP."
+        ),
+        parameters_json_schema={"type": "object", "properties": {}},
+    ),
+    types.FunctionDeclaration(
+        name="get_live_inventory_and_equipment",
+        description=(
+            "What the character is carrying and wearing right now, from the game client, with "
+            "Grand Exchange and high alchemy values."
+        ),
+        parameters_json_schema={"type": "object", "properties": {}},
+    ),
+    types.FunctionDeclaration(
+        name="get_live_bank",
+        description=(
+            "The character's bank as the game client last saw it (the bank must have been opened "
+            "since logging in), most valuable stacks first, with Grand Exchange values."
+        ),
+        parameters_json_schema={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Only items whose name contains this, case ignored.",
+                },
+                "min_value": {
+                    "type": "integer",
+                    "description": "Only stacks worth at least this many coins in total.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "At most this many items (default 100, at most 500).",
+                },
+            },
+        },
+    ),
+]
+LIVE_TOOLS = {d.name for d in LIVE_DECLARATIONS}
+
+
+def live_tool(name: str, args: dict[str, Any], live: LiveState) -> dict[str, Any]:
+    """Answers a get_live_* call from the request's snapshot."""
+    if name == "get_live_player_state":
+        if live.player is None:
+            return {"error": "The client sent no player state; the player may be logged out."}
+        return {"output": json.dumps(live.player, ensure_ascii=False, separators=(",", ":"))}
+    if name == "get_live_inventory_and_equipment":
+        state = {"inventory": live.inventory or [], "equipment": live.equipment or []}
+        return {"output": json.dumps(state, ensure_ascii=False, separators=(",", ":"))}
+    if live.bank is None:
+        return {
+            "error": (
+                "The client doesn't know the bank yet: the player has to open their bank once "
+                "after logging in."
+            )
+        }
+    query = str(args.get("query") or "").strip().lower()
+    try:
+        min_value = int(args.get("min_value") or 0)
+        limit = max(1, min(int(args.get("limit") or 100), 500))
+    except TypeError, ValueError:
+        return {"error": "min_value and limit must be whole numbers."}
+    items = [
+        item
+        for item in live.bank
+        if (not query or query in item.name.lower()) and item.ge_price * item.quantity >= min_value
+    ]
+    items.sort(key=lambda item: item.ge_price * item.quantity, reverse=True)
+    total = sum(item.ge_price * item.quantity for item in live.bank)
+    result = {
+        "total_value": total,
+        "item_count": len(live.bank),
+        "matching": len(items),
+        "items": [
+            item.model_dump(mode="json") | {"stack_value": item.ge_price * item.quantity}
+            for item in items[:limit]
+        ],
+    }
+    return {"output": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
 
 
 def tool_output(result: Any) -> str:
@@ -169,6 +334,7 @@ class Asker:
         self._client = client
         self._config: types.GenerateContentConfig | None = None
         self._tool_names: set[str] = set()
+        self._tool_params: dict[str, set[str]] = {}
 
     @property
     def client(self) -> genai.Client:
@@ -187,6 +353,9 @@ class Asker:
                 key=lambda t: t.name,
             )
             self._tool_names = {t.name for t in read_only}
+            self._tool_params = {
+                t.name: set((t.parameters or {}).get("properties") or {}) for t in read_only
+            }
             system = SYSTEM
             if self.mcp.instructions:
                 system += "\n\nAbout the tools:\n" + self.mcp.instructions
@@ -199,7 +368,28 @@ class Asker:
             )
         return self._config
 
-    async def call_tool(self, call: types.FunctionCall) -> types.Part:
+    async def request_config(self, req: AskRequest) -> types.GenerateContentConfig:
+        """The shared config, plus the get_live_* tools when the request carries a snapshot."""
+        config = await self.config()
+        if req.live is None:
+            return config
+        declarations = [*(config.tools[0].function_declarations or []), *LIVE_DECLARATIONS]
+        return config.model_copy(update={"tools": [types.Tool(function_declarations=declarations)]})
+
+    def filled_args(self, name: str, args: dict[str, Any], req: AskRequest) -> dict[str, Any]:
+        """The call's arguments, with the asking player's name and account type where the model
+        left them out."""
+        params = self._tool_params.get(name, set())
+        player = req.player
+        name_given = str(args.get("rsn") or "").strip()
+        if player and player.name.strip() and "rsn" in params and not name_given:
+            args = {**args, "rsn": player.name.strip()}
+        kind = account_type(req)
+        if kind and "account_type" in params and not args.get("account_type"):
+            args = {**args, "account_type": kind}
+        return args
+
+    async def call_tool(self, call: types.FunctionCall, req: AskRequest) -> types.Part:
         name = call.name or ""
 
         def respond(response: dict[str, Any]) -> types.Part:
@@ -207,10 +397,13 @@ class Asker:
                 function_response=types.FunctionResponse(id=call.id, name=name, response=response)
             )
 
+        if name in LIVE_TOOLS and req.live is not None:
+            return respond(live_tool(name, dict(call.args or {}), req.live))
         if name not in self._tool_names:
             return respond({"error": f"No tool named {name!r}."})
         try:
-            result = await self.mcp.call_tool(name, dict(call.args or {}))
+            args = self.filled_args(name, dict(call.args or {}), req)
+            result = await self.mcp.call_tool(name, args)
         except FastMCPError as e:
             # ToolError (including SourceError) and argument ValidationError messages are written
             # for the model, as on the MCP endpoint.
@@ -230,7 +423,7 @@ class Asker:
         try:
             if not self.settings.ask_model:
                 raise AskError("The server has no ASK_MODEL.")
-            config = await self.config()
+            config = await self.request_config(req)
             for _ in range(MAX_TOOL_ROUNDS):
                 parts: list[types.Part] = []
                 last: types.GenerateContentResponse | None = None
@@ -277,7 +470,7 @@ class Asker:
 
                 for call in calls:
                     yield sse("tool", {"name": call.name, "args": dict(call.args or {})})
-                responses = await asyncio.gather(*(self.call_tool(c) for c in calls))
+                responses = await asyncio.gather(*(self.call_tool(c, req) for c in calls))
                 history.append(types.Content(role="user", parts=list(responses)))
             else:
                 finish_reason = "TOOL_ROUND_LIMIT"
@@ -304,16 +497,37 @@ def bearer_token(request: Request) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def register(mcp: FastMCP, settings: Settings, client: genai.Client | None = None) -> None:
-    """Add POST /api/ask. ``client`` replaces the Gemini client (tests)."""
-    asker = Asker(mcp, settings, client)
-    expected = settings.ask_token.strip().encode()
+def token_matches(presented: str, tokens: list[str]) -> bool:
+    """Whether the token is one of ``tokens``, compared against all of them so the time taken
+    doesn't reveal which one nearly matched."""
+    given = presented.encode()
+    matched = False
+    for token in tokens:
+        if token and hmac.compare_digest(given, token.encode()):
+            matched = True
+    return matched
 
+
+def register(mcp: FastMCP, settings: Settings, client: genai.Client | None = None) -> None:
+    """Add POST /api/ask to the owner's app, behind ASK_TOKEN. ``client`` replaces the Gemini
+    client (tests)."""
+    token = settings.ask_token.strip()
+    add_route(mcp, Asker(mcp, settings, client), [token] if token else [])
+
+
+def register_public(mcp: FastMCP, settings: Settings, client: genai.Client | None = None) -> None:
+    """Add POST /api/ask to the public app, behind PUBLIC_API_TOKENS, when the server has a
+    Gemini key."""
+    tokens = settings.public_tokens if settings.gemini_api_key.strip() else []
+    add_route(mcp, Asker(mcp, settings, client), tokens)
+
+
+def add_route(mcp: FastMCP, asker: Asker, tokens: list[str]) -> None:
     @mcp.custom_route(ASK_PATH, methods=["POST"], include_in_schema=False)
     async def ask(request: Request) -> Response:
-        if not expected:
+        if not tokens:
             return JSONResponse({"error": "not enabled"}, status_code=404)
-        if not hmac.compare_digest(bearer_token(request).encode(), expected):
+        if not token_matches(bearer_token(request), tokens):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
 
         declared = request.headers.get("content-length", "")
