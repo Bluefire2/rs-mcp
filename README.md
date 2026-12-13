@@ -309,6 +309,13 @@ A bot that lets an LLM answer questions can pass the same URL and token to its m
 support (for example the Claude API's MCP connector) instead of calling tools itself. The Claude
 API connects from Anthropic's cloud, so like claude.ai it needs the deployed URL, not localhost.
 
+### RuneLite plugin
+
+[`runelite-plugin/`](runelite-plugin/README.md) is a RuneLite side panel for chatting with
+Claude in game. It runs its own tool loop on the Claude API with the public server's tools plus
+live tools that read the client (location, levels, inventory, gear, bank). It passes the
+logged-in player's name for you. Give it its own token.
+
 ### Checking a token with curl
 
 ```bash
@@ -390,6 +397,7 @@ src/osrs_mcp/
   tools/public.py   the public server's tools (wrappers over the build_* functions, rsn required)
 scripts/            fixture capture, reference-data refresh
 tests/
+runelite-plugin/    RuneLite chat panel: a Claude tool loop over the public server + live client data (Java, Gradle)
 ```
 
 ## Deploying to Cloud Run

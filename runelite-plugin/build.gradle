@@ -1,0 +1,91 @@
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow' version '8.3.6'
+}
+
+repositories {
+    mavenLocal()
+    maven { url = 'https://repo.runelite.net' }
+    mavenCentral()
+}
+
+def runeLiteVersion = 'latest.release'
+
+configurations {
+    // The RuneLite client and dev tools, for `gradlew run` only. Kept apart from the plugin's own
+    // runtime classpath so the client never sees the SDK's unrelocated OkHttp 4.
+    runeliteClient
+}
+
+dependencies {
+    compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
+
+    implementation 'com.anthropic:anthropic-java:3.16.0'
+    // Compile the MCP client against the same OkHttp as the SDK. RuneLite ships OkHttp 3, so the
+    // shadow jar relocates this one (see shadowJar below).
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+
+    compileOnly 'org.projectlombok:lombok:1.18.36'
+    annotationProcessor 'org.projectlombok:lombok:1.18.36'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
+
+    runeliteClient group: 'net.runelite', name: 'client', version: runeLiteVersion
+    runeliteClient group: 'net.runelite', name: 'jshell', version: runeLiteVersion
+}
+
+java {
+    // Compiles with JDK 21, targeting Java 11 like every RuneLite plugin.
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+group = 'com.osrsmcp'
+version = '0.1.0'
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(11)
+    options.compilerArgs += ['-Xlint:deprecation']
+}
+
+// One jar with the plugin and its dependencies, for sideloading. Every bundled library RuneLite
+// also has (OkHttp, Okio) or might meet in another plugin (Jackson) is moved under our own package,
+// so the client's copies and ours never collide. Kotlin is not relocated: kotlin-reflect looks up
+// its own classes by name, and RuneLite doesn't ship Kotlin.
+shadowJar {
+    archiveClassifier.set('all')
+    def shaded = 'com.osrsmcp.assistant.shaded'
+    relocate 'okhttp3', "${shaded}.okhttp3"
+    relocate 'okio', "${shaded}.okio"
+    relocate 'com.fasterxml', "${shaded}.fasterxml"
+    relocate 'com.github.victools', "${shaded}.victools"
+    relocate 'io.opentelemetry', "${shaded}.opentelemetry"
+    relocate 'com.standardwebhooks', "${shaded}.standardwebhooks"
+    dependencies {
+        // RuneLite provides SLF4J and its logging backend.
+        exclude(dependency('org.slf4j:.*'))
+    }
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/versions/9/module-info.class'
+    mergeServiceFiles()
+}
+
+// Starts RuneLite with this plugin loaded, from the shaded jar, the same way a sideload runs it.
+tasks.register('run', JavaExec) {
+    group = 'application'
+    description = 'Runs the RuneLite client with the OSRS Assistant plugin loaded.'
+    dependsOn shadowJar, testClasses
+    classpath = files(shadowJar.archiveFile) + sourceSets.test.output + configurations.runeliteClient
+    mainClass = 'com.osrsmcp.assistant.OsrsAssistantPluginTest'
+    args '--developer-mode'
+    jvmArgs '-ea'
+}
+
+test {
+    // Integration tests against a running server opt in with -PmcpUrl=... -PmcpToken=...
+    systemProperty 'mcpUrl', findProperty('mcpUrl') ?: ''
+    systemProperty 'mcpToken', findProperty('mcpToken') ?: ''
+}
