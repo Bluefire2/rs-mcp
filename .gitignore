@@ -7,3 +7,7 @@ __pycache__/
 dist/
 # local key-value store (OAuth clients, snapshots)
 /var/
+# RuneLite plugin build output
+/runelite-plugin/build/
+/runelite-plugin/.gradle/
+/runelite-plugin/local.properties

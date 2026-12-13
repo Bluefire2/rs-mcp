@@ -1,5 +1,5 @@
-"""Print fresh values for JWT_SIGNING_KEY, STORAGE_ENCRYPTION_KEY, INGEST_TOKEN and
-PUBLIC_API_TOKENS.
+"""Print fresh values for JWT_SIGNING_KEY, STORAGE_ENCRYPTION_KEY, INGEST_TOKEN,
+PUBLIC_API_TOKENS and ASK_TOKEN.
 
 python -m uv run python -m osrs_mcp.keys >> .env
 """
@@ -17,3 +17,5 @@ if __name__ == "__main__":
     # Bearer token for the public endpoint (<PUBLIC_BASE_URL>/public/mcp), given to a bot.
     # Comma-separate several to give each consumer its own.
     print(f"PUBLIC_API_TOKENS={secrets.token_urlsafe(32)}")
+    # Bearer token for POST /api/ask, pasted into the browser extension's settings.
+    print(f"ASK_TOKEN={secrets.token_urlsafe(32)}")

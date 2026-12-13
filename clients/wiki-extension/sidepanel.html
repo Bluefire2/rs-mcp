@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ask about this wiki page</title>
+<link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+<header>
+  <div id="page" class="page" title="The page your question is about">No wiki page</div>
+  <button id="new-chat" type="button" title="Start a new conversation">New</button>
+  <button id="settings-toggle" type="button" title="Settings" aria-expanded="false">⚙</button>
+</header>
+
+<form id="settings" class="settings" hidden>
+  <label>Server URL
+    <input id="server-url" type="url" placeholder="https://your-server.example.com" required>
+  </label>
+  <label>Ask token
+    <input id="token" type="password" autocomplete="off" placeholder="ASK_TOKEN from the server's .env" required>
+  </label>
+  <div class="settings-row">
+    <button type="submit">Save</button>
+    <span id="settings-status" class="muted"></span>
+  </div>
+  <p class="muted">The server URL is your osrs-mcp <code>PUBLIC_BASE_URL</code>. The token is kept
+  in this browser's extension storage.</p>
+</form>
+
+<main id="transcript" aria-live="polite">
+  <p class="muted intro">Ask about the wiki page you're reading. Select text on the page first to
+  ask about that part.</p>
+</main>
+
+<form id="ask" class="ask">
+  <textarea id="question" rows="2" placeholder="Ask a question…"></textarea>
+  <button id="send" type="submit">Ask</button>
+</form>
+
+<script src="markdown.js"></script>
+<script src="sidepanel.js"></script>
+</body>
+</html>

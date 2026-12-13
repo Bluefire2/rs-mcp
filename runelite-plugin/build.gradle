@@ -1,0 +1,78 @@
+plugins {
+    id 'java'
+}
+
+repositories {
+    mavenLocal()
+    maven { url = 'https://repo.runelite.net' }
+    mavenCentral()
+}
+
+def runeLiteVersion = 'latest.release'
+
+configurations {
+    // The RuneLite client and dev tools, for `gradlew run` only.
+    runeliteClient
+}
+
+dependencies {
+    compileOnly group: 'net.runelite', name: 'client', version: runeLiteVersion
+
+    compileOnly 'org.projectlombok:lombok:1.18.36'
+    annotationProcessor 'org.projectlombok:lombok:1.18.36'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation group: 'net.runelite', name: 'client', version: runeLiteVersion
+
+    runeliteClient group: 'net.runelite', name: 'client', version: runeLiteVersion
+    runeliteClient group: 'net.runelite', name: 'jshell', version: runeLiteVersion
+}
+
+java {
+    // Compiles with JDK 21, targeting Java 11 like every RuneLite plugin.
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+group = 'com.osrsmcp'
+version = '0.1.0'
+
+// The Server URL setting's default is baked in at build time, so a deployment's address never has
+// to be committed: pass -PdefaultAskUrl=... or put defaultAskUrl=... in local.properties
+// (gitignored). Without either, it points at a local server.
+def localProperties = new Properties()
+def localPropertiesFile = file('local.properties')
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader('UTF-8') { localProperties.load(it) }
+}
+def defaultAskUrl = (findProperty('defaultAskUrl') ?: localProperties.getProperty('defaultAskUrl')
+    ?: 'http://localhost:8000/public/api/ask').trim()
+
+processResources {
+    inputs.property('defaultAskUrl', defaultAskUrl)
+    filesMatching('com/osrsmcp/assistant/build.properties') {
+        expand(defaultAskUrl: defaultAskUrl)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(11)
+    options.compilerArgs += ['-Xlint:deprecation']
+}
+
+// Starts RuneLite with this plugin loaded, from its jar, the same way a sideload runs it.
+tasks.register('run', JavaExec) {
+    group = 'application'
+    description = 'Runs the RuneLite client with the OSRS Assistant plugin loaded.'
+    dependsOn jar, testClasses
+    classpath = files(jar.archiveFile) + sourceSets.test.output + configurations.runeliteClient
+    mainClass = 'com.osrsmcp.assistant.OsrsAssistantPluginTest'
+    args '--developer-mode'
+    jvmArgs '-ea'
+}
+
+test {
+    systemProperty 'expectedDefaultAskUrl', defaultAskUrl
+}

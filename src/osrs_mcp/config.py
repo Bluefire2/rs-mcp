@@ -68,6 +68,18 @@ class Settings(BaseSettings):
     # static bearer tokens, one per consumer; blank leaves the endpoint unmounted.
     public_api_tokens: str = ""
 
+    # POST <PUBLIC_BASE_URL>/api/ask, for the browser extension (clients/wiki-extension): Gemini
+    # answers a question with this server's tools, the owner's bank and gear included. Off until
+    # ASK_TOKEN is set; that token is as sensitive as the Google sign-in.
+    ask_token: str = ""
+    gemini_api_key: str = ""
+    # A Gemini model id, e.g. from `python -m osrs_mcp.ask --models`. Required for /api/ask.
+    ask_model: str = ""
+
+    @property
+    def ask_enabled(self) -> bool:
+        return bool(self.ask_token.strip())
+
     @property
     def public_enabled(self) -> bool:
         return bool(self.public_tokens)
