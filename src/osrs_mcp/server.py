@@ -2,6 +2,7 @@
 it, optionally under a URL prefix, and the entry point."""
 
 from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -13,7 +14,7 @@ from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp
 
-from osrs_mcp import ingest, site
+from osrs_mcp import ask, ingest, site
 from osrs_mcp.auth import make_auth
 from osrs_mcp.config import Settings, get_settings
 from osrs_mcp.public_auth import StaticBearerVerifier
@@ -44,6 +45,7 @@ def create_app(
     settings: Settings | None = None,
     sources: Sources | None = None,
     store: AsyncKeyValue | None = None,
+    gemini_client: Any | None = None,
 ) -> FastMCP:
     settings = settings or get_settings()
     sources = sources or Sources.create(settings)
@@ -61,6 +63,7 @@ def create_app(
     )
     register_all(mcp, sources, snapshots)
     ingest.register(mcp, settings, snapshots)
+    ask.register(mcp, settings, gemini_client)
     site.register(mcp, settings)
 
     # /health for Cloud Run, whose front end reserves /healthz and never forwards it.

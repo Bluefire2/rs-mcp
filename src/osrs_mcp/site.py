@@ -69,8 +69,10 @@ RuneScape hiscores, the OSRS Wiki and WikiSync, and Wise Old Man). Bank, invento
 snapshots are sent by the owner's own RuneLite client and stored so Claude can answer questions
 about them. No game account credentials are ever collected or stored.</p>
 <h2>Sharing</h2>
-<p>Nothing is sold or shared. Data leaves the server only in answers to the signed-in owner's
-own requests through Claude.</p>
+<p>Nothing is sold or shared. Data leaves the server only in answers to the owner's own
+requests: through Claude, or through the owner's browser extension, whose questions are answered
+by Google's Gemini API. For those, the question, the wiki page it is about and the game data
+needed to answer it are sent to Gemini under the owner's own API key.</p>
 <h2>Storage and deletion</h2>
 <p>Data is stored in Google Cloud (Firestore) in the owner's project. Revoking access at
 <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> ends
