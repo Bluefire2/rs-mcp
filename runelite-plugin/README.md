@@ -74,13 +74,48 @@ reaches people who never changed it.
 The owner's route, `<PUBLIC_BASE_URL>/api/ask` with `ASK_TOKEN`, works too. It answers with your
 own account's tools, the bank and gear your Group Ironmen Tracker plugin pushes included.
 
-### Sideloading into your normal RuneLite
+### Sideloading
 
 `./gradlew jar` writes `build/libs/osrs-assistant-0.1.0.jar`. It has no dependencies of its own:
 it uses RuneLite's OkHttp and Gson. RuneLite loads jars from
-`%USERPROFILE%\.runelite\sideloaded-plugins` (or `~/.runelite/sideloaded-plugins`) only when the
-client runs in developer mode, which the normal launcher doesn't use. `./gradlew run` is the
-tested route.
+`%USERPROFILE%\.runelite\sideloaded-plugins` (or `~/.runelite/sideloaded-plugins`), but only in
+developer mode, which a client started from a launcher never has. To share the plugin with people
+who play normally, see the Plugin Hub section below.
+
+## Sharing it: the Plugin Hub
+
+The normal RuneLite client (started from the Jagex Launcher or RuneLite's launcher) only loads
+Plugin Hub plugins: it ignores `sideloaded-plugins` unless it runs in developer mode, and it turns
+developer mode off whenever a launcher started it. So the way to give the plugin to people who
+play normally is the Hub. Anyone can install it from there, but it does nothing without a token
+from you, so the server's tokens decide who can use it.
+
+This directory is laid out as the Hub expects a plugin repository to be:
+`runelite-plugin.properties` (the manifest, with `build=standard`), `icon.png` (48x48), `LICENSE`
+(BSD 2-Clause) and a Gradle build. The plugin uses nothing but RuneLite's own libraries, so the
+standard build applies: the Hub replaces `build.gradle` and `settings.gradle` with its own. In that
+build `build.properties` isn't filled in, so the Server URL setting starts blank and people paste
+in your server's URL along with their token.
+
+The Hub needs the plugin at the root of its own public repository. To publish:
+
+1. Copy this directory, with its history, onto a branch of its own:
+   `git subtree split --prefix=runelite-plugin -b osrs-assistant-hub` (from the repository root).
+2. Create an empty public GitHub repository and push that branch to its `master`.
+3. Fork [runelite/plugin-hub](https://github.com/runelite/plugin-hub) and add `plugins/osrs-assistant`:
+
+   ```properties
+   repository=https://github.com/<you>/<repo>.git
+   commit=<full 40-character commit hash>
+   ```
+
+4. Open a pull request to `runelite/plugin-hub` and fix whatever its checks ask for. To update the
+   plugin later, push to your repository and change `commit=` in the same file.
+
+The Hub reviews each plugin to make sure it isn't malicious and follows Jagex's third-party client
+rules, and it won't merge one whose compliance is hard to verify. Say plainly in the pull request
+what goes to your server: questions, the character's name, and the live snapshot when that
+setting is on.
 
 ## Privacy and security
 
@@ -99,7 +134,8 @@ tested route.
 ./gradlew test
 ```
 
-- `AskClientTest` runs the client against a stand-in server speaking the real SSE format:
+- `AskClientTest` runs the client against a stand-in server (the JDK's own HTTP server, so the
+  Hub's standard build can run it too) speaking the real SSE format:
   streaming, the history round trip, error events, a stream cut short, HTTP errors, Stop, and New
   chat.
 - The harness itself is tested on the server side, in `tests/test_ask.py` and

@@ -135,16 +135,17 @@ public class OsrsAssistantPlugin extends Plugin
 		chatExecutor.submit(() -> {
 			try
 			{
+				String url = config.askUrl().trim();
 				String token = config.token().trim();
-				if (token.isEmpty())
+				if (url.isEmpty() || token.isEmpty())
 				{
-					panel.addError("Set the server token in the plugin settings first. Whoever runs the "
-						+ "osrs-mcp server can give you one.");
+					panel.addError("Set the server URL and token in the plugin settings first. Whoever runs "
+						+ "the osrs-mcp server can give you both.");
 					return;
 				}
 				if (conversation == null)
 				{
-					conversation = new AskClient(http, gson, config.askUrl().trim(), token);
+					conversation = new AskClient(http, gson, url, token);
 				}
 				panel.setStatus("Thinking…");
 				JsonObject player = game.player();

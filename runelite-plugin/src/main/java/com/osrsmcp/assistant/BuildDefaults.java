@@ -5,13 +5,15 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 
-/** Defaults chosen when the plugin was built, read from the build.properties Gradle writes. */
+/**
+ * Defaults chosen when the plugin was built, read from the build.properties this project's Gradle
+ * build writes. The Plugin Hub builds with its own build.gradle, which leaves the file unexpanded,
+ * so a Hub build has no default and users enter the server URL themselves.
+ */
 public final class BuildDefaults
 {
-	static final String LOCAL_ASK_URL = "http://localhost:8000/public/api/ask";
-
-	/** The Server URL setting's default: the build's defaultAskUrl, or a local server. */
-	public static final String ASK_URL = load("defaultAskUrl", LOCAL_ASK_URL);
+	/** The Server URL setting's default: the build's defaultAskUrl, or blank. */
+	public static final String ASK_URL = load("defaultAskUrl", "");
 
 	private BuildDefaults()
 	{

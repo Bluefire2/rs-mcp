@@ -12,13 +12,14 @@ public class BuildDefaultsTest
 	public void theServerUrlIsFilledInByTheBuild()
 	{
 		String url = BuildDefaults.ASK_URL;
-		assertFalse("the build.properties template wasn't expanded", url.contains("${"));
-		assertTrue(url, url.startsWith("http://") || url.startsWith("https://"));
-		assertTrue(url, url.endsWith("/api/ask"));
+		assertFalse("an unexpanded template leaked through", url.contains("${"));
+		// Set by this project's build.gradle; absent in a Plugin Hub build, where the default is blank.
 		String expected = System.getProperty("expectedDefaultAskUrl", "");
-		if (!expected.isEmpty())
+		assertEquals(expected, url);
+		if (!url.isEmpty())
 		{
-			assertEquals(expected, url);
+			assertTrue(url, url.startsWith("http://") || url.startsWith("https://"));
+			assertTrue(url, url.endsWith("/api/ask"));
 		}
 	}
 }
