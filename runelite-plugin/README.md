@@ -97,7 +97,10 @@ standard build applies: the Hub replaces `build.gradle` and `settings.gradle` wi
 build `build.properties` isn't filled in, so the Server URL setting starts blank and people paste
 in your server's URL along with their token.
 
-The Hub needs the plugin at the root of its own public repository. To publish:
+The Hub needs the plugin at the root of its own public repository. That repository is
+[Bluefire2/osrs-assistant-plugin](https://github.com/Bluefire2/osrs-assistant-plugin); its `master`
+is this directory's history, split out with the command in step 1. To publish an update, rerun
+steps 1 and 2 (the push fast-forwards), then step 4. The first-time steps were:
 
 1. Copy this directory, with its history, onto a branch of its own:
    `git subtree split --prefix=runelite-plugin -b osrs-assistant-hub` (from the repository root).
